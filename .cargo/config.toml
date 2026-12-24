@@ -1,0 +1,11 @@
+[build]
+# Каталог сборки вынесен в ASCII-путь: MinGW-линкер не умеет писать объектные
+# файлы в путь с кириллицей (ошибка `Invalid argument`).
+target-dir = "C:/Users/Public/crosshair-overlay-target"
+target = "x86_64-pc-windows-gnu"
+# Обёртка добавляет MinGW (gcc + dlltool.exe) в PATH для rustc: без неё
+# rustc не находит dlltool.exe для raw-dylib зависимостей (windows-sys и др.).
+rustc-wrapper = ".cargo/rustc-wrapper.exe"
+
+[target.x86_64-pc-windows-gnu]
+linker = "C:/Users/Public/mingw/mingw64/bin/gcc.exe"

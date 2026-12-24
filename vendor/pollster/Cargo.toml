@@ -1,0 +1,6 @@
+﻿[package]
+name = "pollster"
+version = "0.3.0"
+edition = "2018"
+license = "Apache-2.0/MIT"
+description = "Synchronously block the thread until a future completes (vendored 0.4.0 source, repackaged as 0.3.0 for offline builds)"

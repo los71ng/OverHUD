@@ -1,0 +1,6 @@
+# Build artifacts and local tooling
+/target/
+/installer/payload/
+/dist/
+/OverHUD.exe
+*.log
