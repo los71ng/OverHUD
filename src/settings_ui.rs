@@ -1,22 +1,22 @@
-//! Дашборд OverHUD на eframe/egui.
+//! OverHUD dashboard on eframe/egui.
 //!
-//! Вкладки:
-//! * **My Library** — сохранённые прицелы (превью, Use / Edit / Export / Delete);
-//! * **Designer** — живой редактор: все изменения сразу применяются к оверлею.
-//!   Есть простой режим (форма + основные размеры) и расширенный (слои:
-//!   векторные крест/Т-крест, точка, кольцо + растровый пиксель-арт 32×32,
-//!   лучи, смещение, поворот и анимация выстрела);
-//! * **Settings** — режим Borderless Windowed, масштабирование, горячие
-//!   клавиши, оформление (светлая/тёмная тема, язык), обновления и сброс.
+//! Tabs:
+//! * **My Library** — saved crosshairs (preview, Use / Edit / Export / Delete);
+//! * **Designer** — live editor: every change is applied to the overlay immediately.
+//!   There is a simple mode (shape + main sizes) and an extended one (layers:
+//!   vector cross/T-cross, dot, ring + 32×32 raster pixel art,
+//!   arms, offset, rotation, and shot animation);
+//! * **Settings** — Borderless Windowed mode, scaling, hotkeys,
+//!   appearance (light/dark theme, language), updates, and reset.
 //!
-//! Превью в Designer и в карточках библиотеки рисуется тем же движком
-//! tiny-skia и тем же кодом ([`Crosshair::draw_at`]), что и оверлей, поэтому
-//! цвет, яркость, прозрачность, зазор, лучи и анимация в редакторе совпадают
-//! с тем, что видно на экране.
+//! Previews in Designer and library cards are rendered by the same
+//! tiny-skia engine and the same code ([`Crosshair::draw_at`]) as the overlay, so
+//! color, brightness, opacity, gap, arms, and animation in the editor match
+//! what is visible on screen.
 //!
-//! Все размеры — в условных единицах (у.е.), а не в пикселях: 1 у.е. равна
-//! 1 px на экране высотой 1080 px и пропорционально масштабируется на других
-//! разрешениях.
+//! All sizes are in arbitrary units (u), not pixels: 1 u equals
+//! 1 px on a 1080 px tall screen and scales proportionally at other
+//! resolutions.
 
 use crate::config::{self, AppConfig};
 use crate::crosshair::{
@@ -40,35 +40,35 @@ use std::time::Duration;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 // ---------------------------------------------------------------------------
-// Размеры панелей и константы
+// Panel sizes and constants
 // ---------------------------------------------------------------------------
 
-/// Базовый размер окна настроек в точках egui (до автомасштаба).
-/// Высота включает собственную полосу заголовка [`TITLE_BAR_HEIGHT`].
+/// Base size of the settings window in egui points (before auto-scaling).
+/// The height includes the custom title bar [`TITLE_BAR_HEIGHT`].
 pub(crate) const BASE_WIDTH: f32 = 1120.0;
 pub(crate) const BASE_HEIGHT: f32 = 774.0;
-/// Высота собственной полосы заголовка (перетаскивание + кнопки окна).
+/// Height of the custom title bar (dragging + window buttons).
 const TITLE_BAR_HEIGHT: f32 = 34.0;
 
 const RAIL_WIDE: f32 = 116.0;
 const RAIL_NARROW: f32 = 78.0;
 const TOP_HEIGHT: f32 = 60.0;
-/// Минимальная ширина карточки библиотеки (аналог `minmax(280px, 1fr)`).
+/// Minimum width of a library card (analogous to `minmax(280px, 1fr)`).
 const CARD_MIN_WIDTH: f32 = 280.0;
-/// Предпочтительный масштаб превью Designer: 3 пикселя на единицу.
+/// Preferred Designer preview scale: 3 pixels per unit.
 const PREVIEW_MAX_ZOOM: f32 = 3.0;
-/// Предпочтительный масштаб превью в карточках библиотеки.
+/// Preferred preview scale in library cards.
 const CARD_PREVIEW_MAX_ZOOM: f32 = 2.2;
-/// Версия формата копируемых параметров прицела.
+/// Format version of copied crosshair parameters.
 const COPY_FORMAT: &str = "crosshair-overlay";
 const COPY_VERSION: u32 = 1;
 
-/// Ограничивает значение диапазоном (аналог CSS `clamp()`).
+/// Clamps a value to a range (analogous to CSS `clamp()`).
 fn clamp_value(value: f32, min: f32, max: f32) -> f32 {
     value.max(min).min(max)
 }
 
-/// Ширина левого рельса: уже на узких окнах.
+/// Left rail width: narrower on narrow windows.
 fn rail_width(ctx: &egui::Context) -> f32 {
     if ctx.screen_rect().width() < 680.0 {
         RAIL_NARROW
@@ -77,18 +77,18 @@ fn rail_width(ctx: &egui::Context) -> f32 {
     }
 }
 
-/// Горизонтальные отступы центральной области: 12 px на узких окнах, 22 px на широких.
+/// Horizontal padding of the center area: 12 px on narrow windows, 22 px on wide ones.
 fn content_padding(ctx: &egui::Context) -> f32 {
     clamp_value(ctx.screen_rect().width() * 0.02, 12.0, 22.0)
 }
 
-/// Узкая раскладка: шапка ужимается в одну строку с компактными кнопками.
+/// Narrow layout: the header compresses into one row with compact buttons.
 fn narrow_layout(ctx: &egui::Context) -> bool {
     ctx.screen_rect().width() < 720.0
 }
 
 // ---------------------------------------------------------------------------
-// Палитра в духе Discord/Steam
+// Palette in the spirit of Discord/Steam
 // ---------------------------------------------------------------------------
 
 fn color_palette() -> [egui::Color32; 8] {
@@ -105,11 +105,11 @@ fn color_palette() -> [egui::Color32; 8] {
 }
 
 // ---------------------------------------------------------------------------
-// Старый формат Share/библиотеки (kind/thickness/gap/length/...) — только
-// для чтения старых crosshairs.json и старых ссылок.
+// Old Share/library format (kind/thickness/gap/length/...) — only
+// for reading old crosshairs.json and old links.
 // ---------------------------------------------------------------------------
 
-/// Тип старого простого прицела.
+/// Type of the old simple crosshair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PresetKind {
     Cross,
@@ -117,7 +117,7 @@ enum PresetKind {
     Ring,
 }
 
-/// Код типа (`cross` / `dot` / `ring`) → `PresetKind`.
+/// Type code (`cross` / `dot` / `ring`) → `PresetKind`.
 fn preset_kind_from_code(code: &str) -> anyhow::Result<PresetKind> {
     match code {
         "cross" => Ok(PresetKind::Cross),
@@ -167,7 +167,7 @@ fn default_dot_size() -> f32 {
     2.0
 }
 
-/// Старые поля ссылки Share и `crosshairs.json`.
+/// Old fields of the Share link and `crosshairs.json`.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SharePayload {
     #[serde(default)]
@@ -200,7 +200,7 @@ struct SharePayload {
     dot_size: f32,
 }
 
-/// Превращает старый простой пресет в полноценный [`Crosshair`].
+/// Converts an old simple preset into a full [`Crosshair`].
 fn crosshair_from_legacy_payload(payload: &SharePayload) -> anyhow::Result<Crosshair> {
     let kind = preset_kind_from_code(&payload.kind)?;
 
@@ -212,8 +212,8 @@ fn crosshair_from_legacy_payload(payload: &SharePayload) -> anyhow::Result<Cross
     let blue = payload.color[2];
     let color = [red, green, blue, 255];
 
-    // Старые записи могли содержать нули, отрицательные или нечисловые
-    // размеры — подставляем безопасные значения, чтобы прицел не исчезал.
+    // Old records could contain zero, negative, or non-numeric
+    // sizes — substitute safe values so the crosshair does not disappear.
     let thickness = if payload.thickness.is_finite() && payload.thickness > 0.0 {
         payload.thickness
     } else {
@@ -270,7 +270,7 @@ fn crosshair_from_legacy_payload(payload: &SharePayload) -> anyhow::Result<Cross
     crosshair.ring = None;
     crosshair.art = None;
 
-    // Отдельная точка в центре — независимый слой с собственным размером.
+    // A separate center dot is an independent layer with its own size.
     let center_dot = payload.dot.then(|| DotCfg {
         radius: (dot_size / 2.0).max(0.25),
         color,
@@ -315,10 +315,10 @@ fn crosshair_from_legacy_payload(payload: &SharePayload) -> anyhow::Result<Cross
 }
 
 // ---------------------------------------------------------------------------
-// Библиотека: новый формат хранит полный Crosshair
+// Library: the new format stores the complete Crosshair
 // ---------------------------------------------------------------------------
 
-/// Один сохранённый пресет.
+/// One saved preset.
 #[derive(Debug, Clone)]
 struct SavedCrosshair {
     name: String,
@@ -327,7 +327,7 @@ struct SavedCrosshair {
 }
 
 impl SavedCrosshair {
-    /// JSON-представление: `{ "name", "created", "crosshair": { ... } }`.
+    /// JSON representation: `{ "name", "created", "crosshair": { ... } }`.
     fn to_json_value(&self) -> serde_json::Value {
         serde_json::json!({
             "name": self.name,
@@ -336,7 +336,7 @@ impl SavedCrosshair {
         })
     }
 
-    /// Читает как новый формат (`crosshair`), так и старый плоский пресет.
+    /// Reads both the new format (`crosshair`) and an old flat preset.
     fn from_json_value(value: serde_json::Value) -> anyhow::Result<Self> {
         if let Some(inner) = value.get("crosshair") {
             let name = value
@@ -362,7 +362,7 @@ impl SavedCrosshair {
             });
         }
 
-        // Старый плоский формат (kind/thickness/gap/...).
+        // Old flat format (kind/thickness/gap/...).
         let payload: SharePayload =
             serde_json::from_value(value).context(t("could not parse the old preset"))?;
         let crosshair = crosshair_from_legacy_payload(&payload)?;
@@ -379,7 +379,7 @@ impl SavedCrosshair {
     }
 }
 
-/// Глобальный стейт библиотеки.
+/// Global library state.
 #[derive(Debug, Default)]
 struct LibraryState {
     saved_crosshairs: Vec<SavedCrosshair>,
@@ -387,7 +387,7 @@ struct LibraryState {
 
 
 impl LibraryState {
-    /// Библиотека при первом запуске пустая: никаких стартовых примеров.
+    /// The library is empty on first launch: no starter samples.
     fn seeded() -> Self {
         Self {
             saved_crosshairs: Vec::new(),
@@ -404,7 +404,7 @@ impl LibraryState {
         }
     }
 
-    /// Путь к файлу библиотеки: `%APPDATA%\crosshair-overlay\crosshairs.json`.
+    /// Path to the library file: `%APPDATA%\crosshair-overlay\crosshairs.json`.
     fn path() -> anyhow::Result<PathBuf> {
         let appdata = std::env::var("APPDATA")
             .context(t("the APPDATA environment variable is not set (Windows expected)"))?;
@@ -413,7 +413,7 @@ impl LibraryState {
             .join("crosshairs.json"))
     }
 
-    /// Читает библиотеку с диска; если файла ещё нет — создаёт стартовый набор.
+    /// Reads the library from disk; if the file does not exist yet — creates the starter set.
     fn load() -> anyhow::Result<Self> {
         let path = Self::path()?;
         let text = match fs::read_to_string(&path) {
@@ -437,8 +437,8 @@ impl LibraryState {
         Ok(library)
     }
 
-    /// Убирает стартовые примеры, которые ставились в первых версиях.
-    /// Пользовательские пресеты с другими именами не затрагиваются.
+    /// Removes starter samples installed by early versions.
+    /// User presets with other names are not affected.
     fn migrate_legacy_seed(&mut self) {
         const EXAMPLES: [&str; 5] = [
             "Neon Cross",
@@ -457,7 +457,7 @@ impl LibraryState {
         }
     }
 
-    /// Записывает библиотеку на диск через временный файл.
+    /// Writes the library to disk via a temporary file.
     fn save(&self) -> anyhow::Result<()> {
         let path = Self::path()?;
         if let Some(dir) = path.parent() {
@@ -474,7 +474,7 @@ impl LibraryState {
         Ok(())
     }
 
-    /// Разбирает JSON-массив прицелов (новый или старый формат каждого элемента).
+    /// Parses a JSON array of crosshairs (new or old format of each element).
     fn from_json(text: &str) -> anyhow::Result<Self> {
         let values: Vec<serde_json::Value> =
             serde_json::from_str(text).context(t("a JSON array of crosshairs was expected"))?;
@@ -488,7 +488,7 @@ impl LibraryState {
         Ok(Self { saved_crosshairs })
     }
 
-    /// Сериализует библиотеку в читаемый JSON.
+    /// Serializes the library to readable JSON.
     fn to_json(&self) -> anyhow::Result<String> {
         let values: Vec<serde_json::Value> = self
             .saved_crosshairs
@@ -500,10 +500,10 @@ impl LibraryState {
 }
 
 // ---------------------------------------------------------------------------
-// Состояние вкладок и режимов редактора
+// Tab and editor mode state
 // ---------------------------------------------------------------------------
 
-/// Какая вкладка открыта в CentralPanel.
+/// Which tab is open in the CentralPanel.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewState {
     Library,
@@ -543,7 +543,7 @@ enum TitleButton {
     Close,
 }
 
-/// Состояние ручного перетаскивания окна за собственную полосу заголовка.
+/// State of manual window dragging by the custom title bar.
 #[derive(Clone, Copy)]
 struct WindowDragState {
     pointer: (i32, i32),
@@ -553,7 +553,7 @@ struct WindowDragState {
     height: i32,
 }
 
-/// Направление изменения размера окна за край или угол.
+/// Window resize direction from an edge or corner.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResizeEdge {
     North,
@@ -566,7 +566,7 @@ enum ResizeEdge {
     SouthWest,
 }
 
-/// Состояние ручного изменения размера окна за прозрачную рамку.
+/// State of manual window resizing from the transparent border.
 #[derive(Clone, Copy)]
 struct WindowResizeState {
     edge: ResizeEdge,
@@ -580,8 +580,8 @@ enum DesignerMode {
     Advanced,
 }
 
-/// Точность ползунков Designer: в простом режиме крупный шаг, в расширенном —
-/// очень мелкий, чтобы можно было точно подогнать каждый параметр.
+/// Designer slider precision: coarse step in simple mode,
+/// very fine in extended mode, so every parameter can be adjusted precisely.
 #[derive(Clone, Copy)]
 struct SliderPrecision {
     step: f64,
@@ -603,7 +603,7 @@ impl DesignerMode {
     }
 }
 
-/// Основная форма прицела в простом режиме.
+/// Main crosshair shape in simple mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SimpleKind {
     Cross,
@@ -639,7 +639,7 @@ enum ArtTool {
     Eraser,
 }
 
-/// Определяет основную форму по включённым слоям.
+/// Determines the main shape from the enabled layers.
 fn simple_kind_of(crosshair: &Crosshair) -> SimpleKind {
     if let Some(cross) = &crosshair.cross {
         if cross.shape == CrossShape::T {
@@ -658,8 +658,8 @@ fn simple_kind_of(crosshair: &Crosshair) -> SimpleKind {
     }
 }
 
-/// Переключает основную форму простого режима, не теряя рисунок (`art_backup`)
-/// и цвет. Возвращает прицел с ровно одним основным векторным слоем.
+/// Switches the main shape in simple mode without losing the drawing (`art_backup`)
+/// and color. Returns a crosshair with exactly one main vector layer.
 fn apply_simple_kind_to(
     crosshair: &mut Crosshair,
     kind: SimpleKind,
@@ -691,9 +691,9 @@ fn apply_simple_kind_to(
             cfg.color = color;
             if kind == SimpleKind::TCross {
                 cfg.shape = CrossShape::T;
-                // У «Т» перекладина всегда сплошная (оба луча включены), а
-                // ножка идёт вниз и заметно длиннее — иначе прицел выглядит
-                // точкой или перевёрнутой буквой.
+                // For "T" the bar is always continuous (both arms enabled), and
+                // the stem goes down and is noticeably longer — otherwise the crosshair looks like
+                // a dot or an upside-down letter.
                 cfg.top = false;
                 cfg.bottom = true;
                 cfg.left = true;
@@ -704,10 +704,10 @@ fn apply_simple_kind_to(
             } else {
                 cfg.shape = CrossShape::Cross;
                 if old_cross.map(|c| c.shape) == Some(CrossShape::T) {
-                    // Возврат от «Т» к обычному кресту: «Т» хранила верхний
-                    // луч выключенным, а нижний — удлинённым. Без сброса всех
-                    // четырёх лучей крест оставался Т-образным (без верхнего
-                    // луча) и выглядел «застрявшим» в режиме Т-креста.
+                    // Switching from "T" back to a regular cross: "T" stored the top
+                    // arm disabled and the bottom one longer. Without resetting all
+                    // four arms the cross remained T-shaped (no top arm)
+                    // and looked "stuck" in T-cross mode.
                     let len = ((cfg.len_top + cfg.len_bottom + cfg.len_left + cfg.len_right) / 4.0)
                         .max(8.0);
                     cfg.top = true;
@@ -748,7 +748,7 @@ fn apply_simple_kind_to(
 }
 
 // ---------------------------------------------------------------------------
-// Кэш превью (одинаковый рендер для Designer и карточек)
+// Preview cache (same rendering for Designer and cards)
 // ---------------------------------------------------------------------------
 
 struct PreviewSlot {
@@ -756,7 +756,7 @@ struct PreviewSlot {
     tex: egui::TextureHandle,
 }
 
-/// Хэш состояния прицела и параметров рендера для кэша текстур.
+/// Hash of the crosshair state and render parameters for the texture cache.
 fn preview_signature(crosshair: &Crosshair, tag: &str, width: u32, height: u32, scale: f32) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -768,7 +768,7 @@ fn preview_signature(crosshair: &Crosshair, tag: &str, width: u32, height: u32, 
     hasher.finish()
 }
 
-/// Рисует прицел на прозрачном фоне тем же кодом, что и оверлей.
+/// Draws the crosshair on a transparent background with the same code as the overlay.
 fn render_preview_image(
     crosshair: &Crosshair,
     width: u32,
@@ -790,11 +790,11 @@ fn render_preview_image(
     ))
 }
 
-/// Прицел в том виде, в котором его реально рисует оверлей.
+/// The crosshair as the overlay actually draws it.
 ///
-/// В Borderless Windowed смещение не применяется, поэтому превью тоже не
-/// должно сдвигать прицел — иначе карточки и Designer показывают его не там,
-/// где он окажется на экране.
+/// In Borderless Windowed mode the offset is not applied, so the preview must not
+/// shift the crosshair either — otherwise cards and Designer show it somewhere other
+/// than it will appear on screen.
 fn preview_variant(crosshair: &Crosshair, borderless: bool) -> Crosshair {
     let mut preview = *crosshair;
     if borderless {
@@ -803,9 +803,9 @@ fn preview_variant(crosshair: &Crosshair, borderless: bool) -> Crosshair {
     preview
 }
 
-/// Подбирает масштаб превью (пикселей на единицу), чтобы прицел целиком
-/// помещался в область, но не был больше `max_zoom` (иначе мелкий крест
-/// 2×10 единиц выглядел бы точкой).
+/// Chooses the preview scale (pixels per unit) so the entire crosshair
+/// fits in the area, but is no larger than `max_zoom` (otherwise a small cross
+/// of 2×10 units would look like a dot).
 fn preview_zoom(crosshair: &Crosshair, width: f32, height: f32, max_zoom: f32) -> f32 {
     let offset = if crosshair.offset.0.is_finite() {
         crosshair.offset.0.abs()
@@ -823,10 +823,10 @@ fn preview_zoom(crosshair: &Crosshair, width: f32, height: f32, max_zoom: f32) -
 }
 
 // ---------------------------------------------------------------------------
-// Цвета слоёв
+// Layer colors
 // ---------------------------------------------------------------------------
 
-/// Тот же цвет с заданной прозрачностью (0..=255).
+/// Same color with the given opacity (0..=255).
 fn with_alpha(color: egui::Color32, alpha: u8) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
@@ -839,7 +839,7 @@ fn rgba_of(color: egui::Color32) -> [u8; 4] {
     color.to_array()
 }
 
-/// Смешивает два цвета: `t = 0` — `a`, `t = 1` — `b`.
+/// Blends two colors: `t = 0` — `a`, `t = 1` — `b`.
 fn mix_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
@@ -851,7 +851,7 @@ fn mix_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     )
 }
 
-/// Цвет мягкой тени: чёрный в тёмной теме, прохладный сине-серый в светлой.
+/// Soft shadow color: black in the dark theme, cool blue-gray in the light one.
 fn shadow_soft(alpha: u8) -> egui::Color32 {
     if theme::theme().is_dark() {
         egui::Color32::from_rgba_unmultiplied(0, 0, 0, alpha)
@@ -860,9 +860,9 @@ fn shadow_soft(alpha: u8) -> egui::Color32 {
     }
 }
 
-/// Мягкое радиальное свечение: треугольный веер с цветом от `peak_alpha`
-/// в центре до полной прозрачности на окружности радиуса `radius`.
-/// В отличие от вложенных кругов градиент гладкий, без ступенек и колец.
+/// Soft radial glow: a triangle fan with color from `peak_alpha`
+/// at the center to fully transparent at the circle of `radius`.
+/// Unlike nested circles, the gradient is smooth, without steps or rings.
 fn paint_glow(
     painter: &egui::Painter,
     center: egui::Pos2,
@@ -879,8 +879,8 @@ fn paint_glow(
     for index in 0..SEGMENTS {
         let angle = std::f32::consts::TAU * index as f32 / SEGMENTS as f32;
         let point = center + egui::vec2(angle.cos(), angle.sin()) * radius;
-        // with_alpha(..., 0) даёт полностью прозрачный premultiplied-цвет,
-        // поэтому к краю свечение плавно сходит на нет.
+        // with_alpha(..., 0) yields a fully transparent premultiplied color,
+        // so the glow fades smoothly to zero toward the edge.
         mesh.colored_vertex(point, with_alpha(color, 0));
     }
     for index in 0..SEGMENTS {
@@ -890,7 +890,7 @@ fn paint_glow(
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Мягкая тень под карточкой, нарисованной вручную (без egui::Frame).
+/// Soft shadow under a card drawn manually (without egui::Frame).
 fn paint_elevation(painter: &egui::Painter, rect: egui::Rect, rounding: f32) {
     for (spread, offset_y, alpha) in [(8.0_f32, 9.0_f32, 10_u8), (5.0, 6.0, 14), (2.0, 3.0, 22)] {
         let shadow_rect = rect.translate(egui::vec2(0.0, offset_y)).expand(spread);
@@ -912,8 +912,8 @@ fn card_shadow() -> egui::epaint::Shadow {
     }
 }
 
-/// Единая «стеклянная» карточка приложения: скругление 16, тонкая рамка,
-/// мягкая тень и внутренние отступы.
+/// Unified "glass" app card: 16 rounding, thin border,
+/// soft shadow and inner padding.
 fn styled_card(inner_margin: egui::Margin) -> egui::Frame {
     egui::Frame::none()
         .fill(pal().card_bg)
@@ -923,7 +923,7 @@ fn styled_card(inner_margin: egui::Margin) -> egui::Frame {
         .inner_margin(inner_margin)
 }
 
-/// Тонкий блик по верхней кромке карточки (заметен в тёмной теме).
+/// Thin highlight along the top edge of a card (visible in the dark theme).
 fn paint_card_highlight(painter: &egui::Painter, rect: egui::Rect, rounding: f32) {
     if !theme::theme().is_dark() {
         return;
@@ -939,7 +939,7 @@ fn paint_card_highlight(painter: &egui::Painter, rect: egui::Rect, rounding: f32
     );
 }
 
-/// Заголовок карточки с акцентной полоской слева.
+/// Card header with an accent strip on the left.
 fn card_title(ui: &mut egui::Ui, title: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -955,7 +955,7 @@ fn card_title(ui: &mut egui::Ui, title: &str) {
     });
 }
 
-/// Основной цвет прицела — цвет первого включённого слоя.
+/// Main crosshair color — the color of the first enabled layer.
 fn primary_color(crosshair: &Crosshair) -> egui::Color32 {
     if let Some(cross) = &crosshair.cross {
         rgb_of(cross.color)
@@ -974,7 +974,7 @@ fn primary_rgba(crosshair: &Crosshair) -> [u8; 4] {
     rgba_of(primary_color(crosshair))
 }
 
-/// Красит все включённые слои в один цвет (общий пикер в редакторе).
+/// Paints all enabled layers in one color (shared picker in the editor).
 fn set_all_colors(crosshair: &mut Crosshair, color: egui::Color32) {
     let rgba = rgba_of(color);
     if let Some(cross) = &mut crosshair.cross {
@@ -991,7 +991,7 @@ fn set_all_colors(crosshair: &mut Crosshair, color: egui::Color32) {
     }
 }
 
-/// Совпадают ли прицелы визуально (без учёта видимости).
+/// Whether crosshairs look the same (ignoring visibility).
 fn same_visual(a: &Crosshair, b: &Crosshair) -> bool {
     let mut left = *a;
     let mut right = *b;
@@ -1001,10 +1001,10 @@ fn same_visual(a: &Crosshair, b: &Crosshair) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Импорт/экспорт параметров прицела (только параметры, без ссылок и дат)
+// Crosshair parameter import/export (parameters only, no links or dates)
 // ---------------------------------------------------------------------------
 
-/// Собирает JSON с параметрами прицела для копирования в буфер обмена.
+/// Builds JSON with crosshair parameters for copying to the clipboard.
 fn encode_crosshair_payload(crosshair: &Crosshair) -> anyhow::Result<String> {
     let mut clean = crosshair.sanitized();
     clean.visible = true;
@@ -1016,9 +1016,9 @@ fn encode_crosshair_payload(crosshair: &Crosshair) -> anyhow::Result<String> {
     serde_json::to_string(&value).context(t("could not serialize the crosshair parameters"))
 }
 
-/// Разбирает вставленный текст: JSON с параметрами, «голый» Crosshair,
-/// старый пресет (kind/...) или старую ссылку/код Share (`?d=base64`).
-/// Возвращает имя (для уведомления) и прицел.
+/// Parses pasted text: JSON with parameters, a bare Crosshair,
+/// an old preset (kind/...) or an old Share link/code (`?d=base64`).
+/// Returns the name (for a notification) and the crosshair.
 fn parse_import_text(input: &str) -> anyhow::Result<(String, Crosshair)> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -1029,7 +1029,7 @@ fn parse_import_text(input: &str) -> anyhow::Result<(String, Crosshair)> {
         return crosshair_from_value(value);
     }
 
-    // Старый формат Share: ссылка с ?d=... или сам base64-код.
+    // Old Share format: a link with ?d=... or the base64 code itself.
     if let Some(code) = extract_share_code(trimmed) {
         if let Ok(payload) = decode_share_payload(&code) {
             let crosshair = crosshair_from_legacy_payload(&payload)?;
@@ -1045,8 +1045,8 @@ fn parse_import_text(input: &str) -> anyhow::Result<(String, Crosshair)> {
     anyhow::bail!(t("Could not recognize crosshair parameters"))
 }
 
-/// Разбирает JSON-значение в [`Crosshair`]: обёртка `crosshair`, «голый»
-/// прицел или старый плоский пресет.
+/// Parses a JSON value into [`Crosshair`]: a `crosshair` wrapper, a bare
+/// crosshair, or an old flat preset.
 fn crosshair_from_value(value: serde_json::Value) -> anyhow::Result<(String, Crosshair)> {
     if let Some(inner) = value.get("crosshair") {
         let crosshair: Crosshair = serde_json::from_value(inner.clone())
@@ -1075,7 +1075,7 @@ fn crosshair_from_value(value: serde_json::Value) -> anyhow::Result<(String, Cro
         return Ok((t("Imported crosshair").to_owned(), crosshair.sanitized()));
     }
 
-    // Старый плоский пресет (kind/thickness/gap/...).
+    // Old flat preset (kind/thickness/gap/...).
     let payload: SharePayload =
         serde_json::from_value(value).context(t("JSON does not look like crosshair parameters"))?;
     let crosshair = crosshair_from_legacy_payload(&payload)?;
@@ -1091,31 +1091,31 @@ fn crosshair_from_value(value: serde_json::Value) -> anyhow::Result<(String, Cro
 }
 
 // ---------------------------------------------------------------------------
-// Разное
+// Miscellaneous
 // ---------------------------------------------------------------------------
 
-/// Переводит непрозрачность в процентах (100 — полностью видимый)
-/// в альфу `Crosshair::opacity` (0..=255).
+/// Converts opacity in percent (100 — fully visible) into
+/// `Crosshair::opacity` alpha (0..=255).
 fn opacity_from_percent(percent: f32) -> u8 {
     let percent = percent.clamp(0.0, 100.0);
     (255.0 * percent / 100.0).round() as u8
 }
 
-/// Обратное преобразование: альфа 255 → 100 %, альфа 0 → 0 %.
+/// Inverse conversion: alpha 255 → 100 %, alpha 0 → 0 %.
 fn opacity_percent(opacity: u8) -> f32 {
     (100.0 * opacity as f32 / 255.0).clamp(0.0, 100.0)
 }
 
-/// Текущая локальная дата в формате `ДД.ММ.ГГГГ`.
+/// Current local date in `DD.MM.YYYY` format.
 fn today_label() -> String {
-    // SAFETY: GetLocalTime не принимает указателей и не может завершиться ошибкой.
+    // SAFETY: GetLocalTime takes no pointers and cannot fail.
     let time = unsafe { GetLocalTime() };
     format!("{:02}.{:02}.{}", time.wDay, time.wMonth, time.wYear)
 }
 
-/// URL-safe base64 без padding — тот же формат, что в старом `share.ts`.
-/// Используется только тестами (в самом приложении параметры копируются
-/// как обычный JSON).
+/// URL-safe base64 without padding — the same format as in old `share.ts`.
+/// Used only by tests (the app itself copies parameters
+/// as regular JSON).
 #[cfg(test)]
 fn base64_url_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -1138,7 +1138,7 @@ fn base64_url_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// URL-safe base64 → байты (принимает также обычный base64 с `+`, `/`, `=`).
+/// URL-safe base64 → bytes (also accepts regular base64 with `+`, `/`, `=`).
 fn base64_url_decode(code: &str) -> anyhow::Result<Vec<u8>> {
     fn value_of(byte: u8) -> Option<u8> {
         match byte {
@@ -1181,7 +1181,7 @@ fn base64_url_decode(code: &str) -> anyhow::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Достаёт код `d` из ссылки или принимает его как есть.
+/// Extracts the `d` code from a link or accepts it as is.
 fn extract_share_code(input: &str) -> Option<String> {
     let input = input.trim();
     if input.is_empty() {
@@ -1206,7 +1206,7 @@ fn extract_share_code(input: &str) -> Option<String> {
     }
 }
 
-/// Разбирает старый код Share: base64 → JSON → `SharePayload`.
+/// Parses an old Share code: base64 → JSON → `SharePayload`.
 fn decode_share_payload(code: &str) -> anyhow::Result<SharePayload> {
     if code.trim_start().starts_with('{') {
         let value: serde_json::Value =
@@ -1223,7 +1223,7 @@ fn decode_share_payload(code: &str) -> anyhow::Result<SharePayload> {
     Ok(payload)
 }
 
-/// Копирует текст в системный буфер обмена.
+/// Copies text to the system clipboard.
 fn copy_to_clipboard(text: &str) -> anyhow::Result<()> {
     let mut clipboard = arboard::Clipboard::new().context(t("could not open the clipboard"))?;
     clipboard
@@ -1232,7 +1232,7 @@ fn copy_to_clipboard(text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Читает текст из системного буфера обмена.
+/// Reads text from the system clipboard.
 fn read_clipboard() -> anyhow::Result<String> {
     let mut clipboard = arboard::Clipboard::new().context(t("could not open the clipboard"))?;
     clipboard
@@ -1241,12 +1241,12 @@ fn read_clipboard() -> anyhow::Result<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Приложение
+// Application
 // ---------------------------------------------------------------------------
 
 pub struct SettingsApp {
     view: ViewState,
-    /// Текущий прицел — единственный источник правды для Designer и оверлея.
+    /// Current crosshair — the single source of truth for Designer and the overlay.
     crosshair: Crosshair,
     shared: Arc<Mutex<OverlaySettings>>,
     tx: Sender<OverlaySettings>,
@@ -1256,85 +1256,85 @@ pub struct SettingsApp {
     note_hint: Option<String>,
     note_until: f64,
     dark_titlebar_done: bool,
-    /// Тема, для которой уже применён заголовок окна (меняется вместе с темой).
+    /// Theme for which the window title has already been applied (changes with theme).
     titlebar_theme: Option<Theme>,
-    /// Глобальное состояние библиотеки (сохранённые прицелы).
+    /// Global library state (saved crosshairs).
     library: LibraryState,
-    /// Индекс пресета, который сейчас применён к оверлею.
+    /// Index of the preset currently applied to the overlay.
     active_preset: Option<usize>,
     save_dialog_open: bool,
     save_name: String,
     save_focus_done: bool,
-    /// Текст параметров, который не удалось скопировать автоматически.
+    /// Parameter text that could not be copied automatically.
     copy_fallback: Option<String>,
     import_dialog_open: bool,
     import_text: String,
     import_error: Option<String>,
     import_focus_done: bool,
     designer_mode: DesignerMode,
-    /// Инструмент рисования: кисть или ластик (ПКМ инвертирует).
+    /// Drawing tool: brush or eraser (RMB inverts).
     art_tool: ArtTool,
-    /// Симметрия при рисовании (зеркало по обеим осям).
+    /// Symmetry while drawing (mirror on both axes).
     art_symmetry: bool,
-    /// Последняя клетка штриха для интерполяции линии мышью.
+    /// Last stroke cell for mouse line interpolation.
     art_last_cell: Option<(usize, usize)>,
-    /// Последний непустой рисунок: не теряется при переключении формы.
+    /// Last non-empty drawing: kept when switching shapes.
     art_backup: Option<PixelArt>,
-    /// Кэш большого превью Designer.
+    /// Cache of the large Designer preview.
     preview_slot: Option<PreviewSlot>,
-    /// Кэш превью карточек библиотеки по индексу.
+    /// Cache of library card previews by index.
     card_previews: HashMap<usize, PreviewSlot>,
-    /// Канал фоновой проверки обновлений.
+    /// Channel for background update checks.
     update_rx: Option<StdReceiver<anyhow::Result<Option<update::UpdateInfo>>>>,
-    /// Состояние проверки обновлений для вкладки Settings.
+    /// Update check state for the Settings tab.
     update_state: UpdateState,
-    /// Запущена ли текущая проверка вручную (тогда показываем уведомление).
+    /// Whether the current check was started manually (then show a notification).
     update_manual: bool,
-    /// Поле горячей клавиши, ожидающее нажатия новой клавиши.
+    /// Hotkey field waiting for a new key press.
     hotkey_capture: Option<HotkeyField>,
-    /// Ревизия общего состояния, уже учтённая в интерфейсе.
+    /// Shared state revision already seen by the UI.
     overlay_rev: u64,
-    /// Анимация живого превью в редакторе.
+    /// Live preview animation in the editor.
     anim: AnimRuntime,
-    /// Момент предыдущего кадра анимации превью (секунды egui).
+    /// Time of the previous preview animation frame (egui seconds).
     anim_last_time: Option<f64>,
-    /// Последняя показанная ошибка регистрации горячей клавиши.
+    /// Last shown hotkey registration error.
     hotkey_failure_seen: Option<String>,
-    /// Логотип OverHUD (растровый знак с Санта-шляпой) для шапки и рельса.
+    /// OverHUD logo (raster mark with Santa hat) for the header and rail.
     logo_tex: Option<egui::TextureHandle>,
-    /// Процедурный фон рабочей области (мрамор в светлой теме, дым в тёмной).
+    /// Procedural work-area background (marble in the light theme, smoke in the dark).
     ///
-    /// Обе темы загружаются один раз при старте и живут до закрытия окна:
-    /// пересоздавать текстуру при переключении темы нельзя — старая текстура
-    /// освобождалась бы посреди кадра, и wgpu падал с ошибкой
-    /// «Texture ... has been destroyed» на следующем submit.
+    /// Both theme textures are loaded once at startup and live until the window closes:
+    /// recreating a texture on theme switch is not allowed — the old texture
+    /// would be freed in the middle of a frame, and wgpu would fail with
+    /// "Texture ... has been destroyed" on the next submit.
     bg_tex: [Option<egui::TextureHandle>; 2],
-    /// Контроллер системного трея (иконка, меню, быстрые действия).
+    /// System tray controller (icon, menu, quick actions).
     tray: Option<crate::tray::Tray>,
-    /// Держит поток трея живым, пока открыто окно настроек.
+    /// Keeps the tray thread alive while the settings window is open.
     _tray_handle: Option<crate::tray::TrayHandle>,
-    /// Это очередной запуск: окно должно остаться скрытым в трее.
+    /// This is a later launch: the window must stay hidden in the tray.
     start_hidden: bool,
-    /// Выход запрошен из меню трея: не отменяем закрытие окна.
+    /// Exit was requested from the tray menu: do not cancel window closing.
     exiting: bool,
-    /// Прокрутить вкладку Settings к карточке горячих клавиш.
+    /// Scroll the Settings tab to the hotkeys card.
     scroll_to_hotkeys: bool,
-    /// Дескриптор главного окна для собственной рамки перетаскивания/ресайза.
+    /// Main window handle for the custom drag/resize frame.
     main_hwnd: Option<isize>,
-    /// Активное перетаскивание окна за заголовок.
+    /// Active window dragging by the title bar.
     window_drag: Option<WindowDragState>,
-    /// Активное изменение размера окна за край/угол.
+    /// Active window resizing by an edge/corner.
     window_resize: Option<WindowResizeState>,
 }
 
-/// Поле горячей клавиши, для которого сейчас идёт захват нажатия.
+/// Hotkey field currently capturing a key press.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HotkeyField {
     Toggle,
     Cycle,
 }
 
-/// Состояние проверки обновлений.
+/// Update check state.
 enum UpdateState {
     Idle,
     Checking,
@@ -1343,12 +1343,12 @@ enum UpdateState {
     Failed(String),
 }
 
-/// Размер и пиксели логотипа OverHUD (RGBA, без PNG-декодера в зависимостях).
+/// Size and pixels of the OverHUD logo (RGBA, no PNG decoder in dependencies).
 const LOGO_SIZE: [usize; 2] = [320, 320];
 const LOGO_RGBA: &[u8] = include_bytes!("../assets/logo.rgba");
 
-/// Загружает логотип как текстуру egui. Если ассет повреждён, интерфейс
-/// откатывается к векторному значку.
+/// Loads the logo as an egui texture. If the asset is damaged, the interface
+/// falls back to the vector mark.
 fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     let expected = LOGO_SIZE[0] * LOGO_SIZE[1] * 4;
     if LOGO_RGBA.len() != expected {
@@ -1366,7 +1366,7 @@ fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     ))
 }
 
-/// Детерминированный шум для процедурного фона.
+/// Deterministic noise for the procedural background.
 fn hash_noise(x: i32, y: i32) -> f32 {
     let mut h = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)) as u32;
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
@@ -1414,7 +1414,7 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     ]
 }
 
-/// Генерирует мягкий мраморный/дымчатый фон рабочей области.
+/// Generates a soft marble/smoke background for the work area.
 fn background_image(theme: Theme) -> egui::ColorImage {
     const W: usize = 320;
     const H: usize = 320;
@@ -1441,7 +1441,7 @@ fn background_image(theme: Theme) -> egui::ColorImage {
             let n2 = fbm(u * 4.3 + 4.1, v * 4.3 + 2.4);
             let n3 = fbm(u * 7.9 + 1.3, v * 7.9 + 6.2);
             let clouds = smoothstep(0.34, 0.82, n1 * 0.62 + n2 * 0.28 + n3 * 0.10);
-            // Мягкое свечение в центре-слева, как облако на референсе.
+            // Soft glow left of center, like a cloud in the reference.
             let dx = u - 0.56;
             let dy = v - 0.42;
             let halo = (1.0 - (dx * dx + dy * dy).sqrt() / 0.55).clamp(0.0, 1.0);
@@ -1449,7 +1449,7 @@ fn background_image(theme: Theme) -> egui::ColorImage {
             let mut color = mix(base, cloud, clouds * 0.72);
             color = mix(color, deep, smoothstep(0.62, 0.92, n2) * 0.30);
             color = mix(color, glow, halo);
-            // Лёгкая мраморная прожилка.
+            // Faint marble vein.
             let vein = smoothstep(0.70, 0.92, n3) * 0.12;
             color = mix(color, deep, vein);
             pixels.push(egui::Color32::from_rgb(
@@ -1473,7 +1473,7 @@ fn load_background_texture(ctx: &egui::Context, theme: Theme) -> Option<egui::Te
     ))
 }
 
-/// Запускает проверку обновлений в фоновом потоке и возвращает канал с ответом.
+/// Starts an update check in a background thread and returns a channel for the response.
 fn spawn_update_check() -> StdReceiver<anyhow::Result<Option<update::UpdateInfo>>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1482,7 +1482,7 @@ fn spawn_update_check() -> StdReceiver<anyhow::Result<Option<update::UpdateInfo>
     rx
 }
 
-/// Имя клавиши egui в формате `config::vk_code` (`F8`, `A`, `Space`, …).
+/// Egui key name in `config::vk_code` format (`F8`, `A`, `Space`, …).
 fn egui_key_name(key: egui::Key) -> Option<&'static str> {
     use egui::Key;
     Some(match key {
@@ -1563,7 +1563,7 @@ fn egui_key_name(key: egui::Key) -> Option<&'static str> {
     })
 }
 
-/// Текущие локальные дата и время для отметки последней проверки обновлений.
+/// Current local date and time for the last update check timestamp.
 fn now_label() -> String {
     let time = unsafe { GetLocalTime() };
     format!(
@@ -1582,8 +1582,8 @@ impl SettingsApp {
         zoom: f32,
     ) -> Self {
         let ctx = &cc.egui_ctx;
-        // Масштаб задаётся до первой отрисовки: окно уже создано нужного
-        // размера, а egui пересчитывает точки макета через zoom_factor.
+        // Scale is set before the first frame: the window has already been created at the
+        // target size, and egui recalculates layout points via zoom_factor.
         ctx.set_zoom_factor(zoom.clamp(0.5, 2.0));
         configure_style(ctx);
 
@@ -1593,8 +1593,8 @@ impl SettingsApp {
         let overlay_rev = initial.rev;
         let hotkey_failure_seen = overlay::last_hotkey_failure();
 
-        // Библиотека с диска; при ошибке не падаем — стартуем со стартового
-        // набора, а причину пишем в stderr.
+        // Library from disk; on error do not crash — start with the starter
+        // set, and write the reason to stderr.
         let library = match LibraryState::load() {
             Ok(library) => library,
             Err(error) => {
@@ -1603,7 +1603,7 @@ impl SettingsApp {
             }
         };
 
-        // Автоматическая проверка обновлений при запуске (если включена).
+        // Automatic update check on startup (if enabled).
         let (update_rx, update_state) = if config.auto_update_check {
             (Some(spawn_update_check()), UpdateState::Checking)
         } else {
@@ -1616,8 +1616,8 @@ impl SettingsApp {
             load_background_texture(&cc.egui_ctx, Theme::Dark),
         ];
 
-        // Иконка в системном трее и её меню. Если трей не поднялся,
-        // приложение продолжает работать как обычное окно.
+        // System tray icon and its menu. If the tray failed to start,
+        // the app keeps working as a regular window.
         let (tray, tray_handle) = match crate::tray::spawn(shared.clone(), tx.clone()) {
             Ok(handle) => {
                 let tray = handle.tray();
@@ -1679,7 +1679,7 @@ impl SettingsApp {
         }
     }
 
-    /// Свежие подписи меню трея на текущем языке и с актуальной библиотекой.
+    /// Fresh tray menu labels in the current language and with the current library.
     fn tray_snapshot(&self) -> crate::tray::TraySnapshot {
         crate::tray::TraySnapshot {
             tooltip: "OverHUD".to_owned(),
@@ -1702,14 +1702,14 @@ impl SettingsApp {
         }
     }
 
-    /// Публикует подписи меню в поток трея (если трей запущен).
+    /// Publishes menu labels to the tray thread (if the tray is running).
     fn publish_tray(&self) {
         if let Some(tray) = &self.tray {
             tray.set_snapshot(self.tray_snapshot());
         }
     }
 
-    /// Сохраняет config.json, показывая уведомление при ошибке.
+    /// Saves config.json, showing a notification on error.
     fn persist_config_notify(&mut self, ctx: &egui::Context) -> bool {
         match self.persist_config() {
             Ok(()) => true,
@@ -1721,7 +1721,7 @@ impl SettingsApp {
         }
     }
 
-    /// Запускает ручную проверку обновлений (если ещё не идёт).
+    /// Starts a manual update check (if one is not already running).
     fn start_update_check(&mut self, ctx: &egui::Context) {
         if self.update_rx.is_some() {
             return;
@@ -1732,7 +1732,7 @@ impl SettingsApp {
         ctx.request_repaint();
     }
 
-    /// Забирает результат фоновой проверки обновлений, если он уже готов.
+    /// Takes the background update check result if it is ready.
     fn poll_update(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.update_rx else {
             return;
@@ -1766,8 +1766,8 @@ impl SettingsApp {
                     }
                 }
                 self.config.last_update_check = Some(now_label());
-                // Ошибку сохранения здесь не показываем уведомлением, чтобы
-                // не перекрыть сообщение о результате проверки.
+                // Do not show a save error notification here so as not to
+                // cover up the update check result message.
                 if let Err(error) = self.persist_config() {
                     eprintln!("[ui] config: {error:#}");
                 }
@@ -1783,7 +1783,7 @@ impl SettingsApp {
         }
     }
 
-    /// Переключает язык интерфейса и сохраняет выбор.
+    /// Switches the interface language and saves the choice.
     fn apply_language(&mut self, ctx: &egui::Context, language: Language) {
         if self.config.language == language {
             return;
@@ -1794,7 +1794,7 @@ impl SettingsApp {
         self.notify(ctx, t("Language changed"));
     }
 
-    /// Переключает тему оформления, перекрашивает окно и сохраняет выбор.
+    /// Switches the appearance theme, recolors the window, and saves the choice.
     fn apply_theme(&mut self, ctx: &egui::Context, theme: Theme) {
         if self.config.theme == theme {
             return;
@@ -1805,7 +1805,7 @@ impl SettingsApp {
         self.persist_config_notify(ctx);
     }
 
-    /// Обрабатывает нажатие клавиши при захвате горячей клавиши.
+    /// Handles a key press while capturing a hotkey.
     fn handle_hotkey_capture(&mut self, ctx: &egui::Context) {
         let Some(field) = self.hotkey_capture else {
             return;
@@ -1849,8 +1849,8 @@ impl SettingsApp {
         self.notify(ctx, tf("Hotkey «{}» registered", &[&name]));
     }
 
-    /// Замечает изменения, сделанные оверлеем по горячим клавишам
-    /// (цикл пресетов, сдвиг стрелками).
+    /// Notices changes made by the overlay via hotkeys
+    /// (preset cycling, arrow-key nudging).
     fn poll_overlay_changes(&mut self, ctx: &egui::Context) {
         let (crosshair, active_preset, rev, changed) = {
             let shared = overlay::lock(&self.shared);
@@ -1880,7 +1880,7 @@ impl SettingsApp {
                 tray.refresh_tooltip();
             }
         }
-        // Уведомление о занятой горячей клавише (после регистрации в оверлее).
+        // Notification about a taken hotkey (after registration in the overlay).
         let failure = overlay::last_hotkey_failure();
         if failure != self.hotkey_failure_seen {
             self.hotkey_failure_seen = failure.clone();
@@ -1896,7 +1896,7 @@ impl SettingsApp {
         }
     }
 
-    /// Показывает всплывающее уведомление на несколько секунд.
+    /// Shows a toast notification for a few seconds.
     fn notify(&mut self, ctx: &egui::Context, text: impl Into<String>) {
         self.note = text.into();
         self.note_hint = None;
@@ -1904,7 +1904,7 @@ impl SettingsApp {
         ctx.request_repaint();
     }
 
-    /// Уведомление-карточка: жирный заголовок + серое мелкое пояснение.
+    /// Toast card: bold title + small gray description.
     fn notify_card(
         &mut self,
         ctx: &egui::Context,
@@ -1917,7 +1917,7 @@ impl SettingsApp {
         ctx.request_repaint();
     }
 
-    /// Текущее состояние для оверлея: прицел и режим Borderless Windowed.
+    /// Current state for the overlay: crosshair and Borderless Windowed mode.
     fn overlay_settings(&self) -> OverlaySettings {
         let presets: Vec<Crosshair> = self
             .library
@@ -1936,7 +1936,7 @@ impl SettingsApp {
         }
     }
 
-    /// Отправляет актуальные настройки в общее состояние и поток оверлея.
+    /// Sends current settings to shared state and the overlay thread.
     fn push_overlay_settings(&mut self) {
         self.crosshair.visible = self.overlay_on;
         let settings = self.overlay_settings();
@@ -1950,14 +1950,14 @@ impl SettingsApp {
         }
     }
 
-    /// Живое переключение видимости оверлея (не сохранение).
+    /// Live toggle of overlay visibility (not persisted).
     fn set_overlay_visible(&mut self, visible: bool) {
         self.overlay_on = visible;
         self.crosshair.visible = visible;
         self.push_overlay_settings();
     }
 
-    /// Сохраняет текущий прицел в активный профиль `config.json`.
+    /// Saves the current crosshair to the active profile in `config.json`.
     fn persist_config(&mut self) -> anyhow::Result<()> {
         if self.config.active_profile.is_empty()
             || !self.config.profiles.contains_key(&self.config.active_profile)
@@ -1978,8 +1978,8 @@ impl SettingsApp {
         config::save_config(&self.config)
     }
 
-    /// Включает/выключает режим Borderless Windowed, сохраняет флаг
-    /// в `config.json` и сразу применяет центрирование в оверлее.
+    /// Enables/disables Borderless Windowed mode, saves the flag
+    /// to `config.json`, and immediately applies centering in the overlay.
     fn set_borderless_windowed(&mut self, ctx: &egui::Context, enabled: bool) {
         let previous = self.config.borderless_windowed;
         if previous == enabled {
@@ -2001,8 +2001,8 @@ impl SettingsApp {
                 );
             }
             Err(error) => {
-                // Если записать не удалось, возвращаем переключатель обратно,
-                // чтобы интерфейс не расходился с файлом настроек.
+                // If writing failed, revert the toggle back
+                // so the UI stays consistent with the settings file.
                 self.config.borderless_windowed = previous;
                 eprintln!("[ui] {}", tf("could not save config.json: {}", &[&format!("{error:#}")]));
                 self.notify_card(ctx, t("Could not save settings"), format!("{error}"));
@@ -2010,7 +2010,7 @@ impl SettingsApp {
         }
     }
 
-    /// Сбрасывает прицел и параметры оверлея к значениям по умолчанию.
+    /// Resets the crosshair and overlay options to defaults.
     fn reset_all(&mut self, ctx: &egui::Context) {
         let visible = self.overlay_on;
         self.crosshair = Crosshair::default();
@@ -2045,11 +2045,11 @@ impl SettingsApp {
         self.notify(ctx, t("Crosshair reset to defaults"));
     }
 
-    /// Реакция на любое изменение прицела в Designer: мгновенно обновляет
-    /// оверлей и снимает отметку активного пресета, если прицел изменён.
+    /// Reaction to any crosshair change in Designer: immediately updates
+    /// the overlay and clears the active preset mark if the crosshair was modified.
     fn after_crosshair_change(&mut self, before: Crosshair) {
-        // Запоминаем рисунок в любом виде, включая очищенный: иначе после
-        // «Очистить» → переключить форму → вернуться возвращался старый рисунок.
+        // Remember the drawing in any state, including cleared: otherwise after
+        // "Clear" → switch shape → switch back would restore the old drawing.
         if let Some(art) = self.crosshair.art {
             self.art_backup = Some(art);
         }
@@ -2069,18 +2069,18 @@ impl SettingsApp {
         }
     }
 
-    /// Переключает основную форму в простом режиме, сохраняя цвет и
-    /// нарисованный рисунок (он лежит в `art_backup`).
+    /// Switches the main shape in simple mode, preserving color and
+    /// the drawing (stored in `art_backup`).
     fn apply_simple_kind(&mut self, kind: SimpleKind) {
         apply_simple_kind_to(&mut self.crosshair, kind, &mut self.art_backup);
         self.art_last_cell = None;
     }
 
     // -----------------------------------------------------------------------
-    // Библиотека
+    // Library
     // -----------------------------------------------------------------------
 
-    /// Записывает библиотеку на диск. При ошибке показывает Toast.
+    /// Writes the library to disk. Shows a toast on error.
     fn persist_library(&mut self, ctx: &egui::Context) -> bool {
         match self.library.save() {
             Ok(()) => true,
@@ -2092,7 +2092,7 @@ impl SettingsApp {
         }
     }
 
-    /// Загружает сохранённый пресет в Designer и сразу применяет к оверлею.
+    /// Loads a saved preset into Designer and applies it to the overlay immediately.
     fn edit_saved(&mut self, ctx: &egui::Context, index: usize) {
         let Some(item) = self.library.saved_crosshairs.get(index).cloned() else {
             return;
@@ -2112,7 +2112,7 @@ impl SettingsApp {
         );
     }
 
-    /// Применяет сохранённый пресет к оверлею.
+    /// Applies a saved preset to the overlay.
     fn use_saved(&mut self, ctx: &egui::Context, index: usize) {
         let Some(item) = self.library.saved_crosshairs.get(index).cloned() else {
             return;
@@ -2132,7 +2132,7 @@ impl SettingsApp {
         );
     }
 
-    /// Экспортирует параметры сохранённого пресета в буфер обмена (JSON).
+    /// Exports the saved preset parameters to the clipboard (JSON).
     fn export_saved(&mut self, ctx: &egui::Context, index: usize) {
         let Some(item) = self.library.saved_crosshairs.get(index).cloned() else {
             return;
@@ -2153,7 +2153,7 @@ impl SettingsApp {
         }
     }
 
-    /// Удаляет пресет из библиотеки.
+    /// Deletes a preset from the library.
     fn delete_saved(&mut self, ctx: &egui::Context, index: usize) {
         let Some(item) = self.library.saved_crosshairs.get(index) else {
             return;
@@ -2171,7 +2171,7 @@ impl SettingsApp {
         }
     }
 
-    /// Сохраняет текущий прицел Designer в библиотеку.
+    /// Saves the current Designer crosshair to the library.
     fn save_current_to_library(&mut self, ctx: &egui::Context) {
         let name = self.save_name.trim().to_owned();
         if name.is_empty() {
@@ -2211,11 +2211,11 @@ impl SettingsApp {
     }
 
     // -----------------------------------------------------------------------
-    // Копирование и вставка параметров прицела
+    // Copying and pasting crosshair parameters
     // -----------------------------------------------------------------------
 
-    /// Копирует в буфер только параметры прицела (JSON), без ссылок,
-    /// названий и прочих лишних данных.
+    /// Copies only crosshair parameters (JSON) to the clipboard, without links,
+    /// names, or other extraneous data.
     fn copy_current(&mut self, ctx: &egui::Context) {
         match encode_crosshair_payload(&self.crosshair) {
             Ok(text) => match copy_to_clipboard(&text) {
@@ -2247,7 +2247,7 @@ impl SettingsApp {
         self.import_focus_done = false;
     }
 
-    /// Разбирает вставленный текст и применяет настройки к прицелу и оверлею.
+    /// Parses pasted text and applies the settings to the crosshair and overlay.
     fn import_from_text(&mut self, ctx: &egui::Context) {
         let input = self.import_text.trim().to_owned();
         if input.is_empty() {
@@ -2279,7 +2279,7 @@ impl SettingsApp {
 }
 
 // ---------------------------------------------------------------------------
-// Панели
+// Panels
 // ---------------------------------------------------------------------------
 
 impl SettingsApp {
@@ -2289,9 +2289,9 @@ impl SettingsApp {
             .map(|raw| windows::Win32::Foundation::HWND(raw as *mut core::ffi::c_void))
     }
 
-    /// Начинает перетаскивание окна за заголовок. Родной `StartDrag` у
-    /// окна без системной рамки на Windows не двигает окно, поэтому
-    /// перемещаем его сами через `SetWindowPos` по курсору мыши.
+    /// Starts dragging the window by the title bar. Native `StartDrag` on a
+    /// frameless window on Windows does not move the window, so
+    /// we move it ourselves via `SetWindowPos` following the mouse cursor.
     #[cfg(windows)]
     fn begin_window_drag(&mut self, ctx: &egui::Context) {
         use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_RESTORE};
@@ -2304,8 +2304,8 @@ impl SettingsApp {
         };
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
         if maximized {
-            // Потянули за заголовок развёрнутого окна — восстанавливаем его
-            // и продолжаем движение так, чтобы курсор остался на заголовке.
+            // Dragged the title bar of a maximized window — restore it
+            // and keep moving so the cursor stays on the title bar.
             let Some(max_rect) = win32_window_rect(hwnd) else {
                 return;
             };
@@ -2365,8 +2365,8 @@ impl SettingsApp {
     #[cfg(not(windows))]
     fn update_window_drag(&mut self) {}
 
-    /// Невидимые зоны захвата по краям и углам окна без системной рамки:
-    /// меняют курсор и вручную изменяют размер окна через `SetWindowPos`.
+    /// Invisible grab zones along the edges and corners of the frameless window:
+    /// change the cursor and manually resize the window via `SetWindowPos`.
     #[cfg(windows)]
     fn window_resize_handles(&mut self, ctx: &egui::Context) {
         if self.save_dialog_open || self.copy_fallback.is_some() || self.import_dialog_open {
@@ -2516,11 +2516,11 @@ impl SettingsApp {
         }
     }
 
-    /// Собственная полоса заголовка окна: логотип и название слева,
-    /// перетаскивание за фон, двойной клик — развернуть/восстановить,
-    /// кнопки «свернуть», «развернуть/восстановить» и «закрыть» справа.
-    /// Рисуется в цветах активной темы, поэтому одинаково хорошо выглядит
-    /// в тёмной и светлой теме независимо от настроек DWM в Windows.
+    /// Custom window title bar: logo and name on the left,
+    /// drag by the background, double-click to maximize/restore,
+    /// minimize, maximize/restore, and close buttons on the right.
+    /// Drawn in the active theme colors, so it looks equally good
+    /// in dark and light themes regardless of Windows DWM settings.
     fn title_bar(&mut self, ctx: &egui::Context) {
         let dark = theme::theme().is_dark();
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
@@ -2566,7 +2566,7 @@ impl SettingsApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                 }
 
-                // Знак OverHUD, название и версия — по центру полосы.
+                // OverHUD mark, name, and version — centered in the bar.
                 let cy = rect.center().y;
                 let logo_rect = egui::Rect::from_center_size(
                     egui::pos2(rect.left() + 23.0, cy),
@@ -2603,7 +2603,7 @@ impl SettingsApp {
                     );
                 }
 
-                // Кнопки управления окном.
+                // Window control buttons.
                 let icon_idle = mix_color(pal().text, pal().muted, 0.35);
                 let text_strong = pal().text;
                 for (index, kind) in [
@@ -2680,7 +2680,7 @@ impl SettingsApp {
                         }
                         TitleButton::Maximize => {
                             if maximized {
-                                // Два наложенных окна: переднее и видимая часть заднего.
+                                // Two overlapping windows: the front one and the visible part of the back one.
                                 let front = egui::Rect::from_min_max(
                                     egui::pos2(c.x - 4.5, c.y - 1.5),
                                     egui::pos2(c.x + 2.5, c.y + 5.0),
@@ -2736,8 +2736,8 @@ impl SettingsApp {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                             }
                             TitleButton::Close => {
-                                // Обычное закрытие окна: его перехватывает
-                                // update() и прячет окно в трей, сохраняя настройки.
+                                // Regular window close: intercepted by
+                                // update(), which hides the window to the tray while saving settings.
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
                         }
@@ -2767,7 +2767,7 @@ impl SettingsApp {
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
 
-                // Мягкое свечение в верхней части рельса.
+                // Soft glow at the top of the rail.
                 paint_glow(
                     ui.painter(),
                     egui::pos2(rect.center().x, rect.top() + 64.0),
@@ -2801,7 +2801,7 @@ impl SettingsApp {
                         ui.add_space(5.0);
                     }
 
-                    // Прижимаем версию к низу рельса.
+                    // Pin the version to the bottom of the rail.
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                         ui.add_space(6.0);
                         egui::Frame::none()
@@ -2909,7 +2909,7 @@ impl SettingsApp {
                 } else {
                     ui.horizontal_centered(|ui| {
                         brand(ui, self.logo_tex.as_ref());
-                        // Справа: действия текущей вкладки.
+                        // On the right: actions for the current tab.
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if show_insert && top_action(ui, t("Insert")).clicked() {
                                 import_clicked = true;
@@ -2935,7 +2935,7 @@ impl SettingsApp {
                         });
                     });
 
-                    // Центр: переключатель оверлея в капсуле ровно по центру шапки.
+                    // Center: overlay toggle in a pill exactly at the center of the header.
                     let capsule = egui::Rect::from_center_size(rect.center(), egui::vec2(156.0, 38.0));
                     ui.scope_builder(
                         egui::UiBuilder::new()
@@ -3220,8 +3220,8 @@ impl SettingsApp {
         self.after_crosshair_change(before);
     }
 
-    /// Карточка с живым превью прицела. Рисуется тем же tiny-skia, что и
-    /// оверлей, поэтому превью на 100 % совпадает с реальным прицелом.
+    /// Card with a live crosshair preview. Drawn with the same tiny-skia as the
+    /// overlay, so the preview matches the real crosshair 100 %.
     fn designer_preview(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
         let (card_rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
         let dark = theme::theme().is_dark();
@@ -3239,8 +3239,8 @@ impl SettingsApp {
             egui::pos2(card_rect.left() + 12.0, card_rect.top() + 12.0),
             egui::pos2(card_rect.right() - 12.0, card_rect.bottom() - 38.0),
         );
-        // Живая анимация превью: импульс выстрела идёт тем же кодом,
-        // что и в оверлее.
+        // Live preview animation: the shot pulse uses the same code
+        // as in the overlay.
         let now = ui.ctx().input(|input| input.time);
         let dt_ms = self
             .anim_last_time
@@ -3345,8 +3345,8 @@ impl SettingsApp {
             pal().muted,
         );
 
-        // Клик по превью запускает импульс выстрела — удобно проверять
-        // анимацию, даже когда настройки прокручены ниже превью.
+        // Clicking the preview starts the shot pulse — handy for testing
+        // the animation even when the settings are scrolled below the preview.
         if response.clicked() && self.crosshair.supports_animation() {
             self.anim.trigger_shot();
             self.anim_last_time = None;
@@ -3359,7 +3359,7 @@ impl SettingsApp {
 }
 
 impl SettingsApp {
-    /// Панель параметров Designer (карточка целиком).
+    /// Designer parameters panel (the whole card).
     fn designer_controls(&mut self, ui: &mut egui::Ui, width: f32) {
         let _ = width;
         let response = styled_card(egui::Margin::symmetric(18.0, 16.0))
@@ -3411,7 +3411,7 @@ impl SettingsApp {
         paint_card_highlight(ui.painter(), response.rect, 16.0);
     }
 
-    /// Анимация прицела: импульс выстрела.
+    /// Crosshair animation: shot pulse.
     fn controls_animation(&mut self, ui: &mut egui::Ui) {
         section_title(ui, t("Animation"));
         if !self.crosshair.supports_animation() {
@@ -3473,7 +3473,7 @@ impl SettingsApp {
         );
     }
 
-    /// Простой режим: одна основная форма и её главные размеры.
+    /// Simple mode: one main shape and its main sizes.
     fn controls_simple(&mut self, ui: &mut egui::Ui) {
         let precision = DesignerMode::Simple.precision();
         section_title(ui, t("Shape"));
@@ -3530,14 +3530,14 @@ impl SettingsApp {
         }
     }
 
-    /// Расширенный режим: независимые слои, лучи, рисунок, положение.
+    /// Extended mode: independent layers, arms, drawing, position.
     fn controls_advanced(&mut self, ui: &mut egui::Ui) {
         let precision = DesignerMode::Advanced.precision();
         let base = primary_rgba(&self.crosshair);
         section_title(ui, t("Layers"));
         subsection_title(ui, t("Vector layers"));
 
-        // --- Крест ---------------------------------------------------------
+        // --- Cross ---------------------------------------------------------
         let mut cross_on = self.crosshair.cross.is_some();
         if ui
             .checkbox(&mut cross_on, egui::RichText::new(t("Cross")).strong().color(pal().text))
@@ -3588,7 +3588,7 @@ impl SettingsApp {
         }
         ui.add_space(12.0);
 
-        // --- Точка ---------------------------------------------------------
+        // --- Dot -----------------------------------------------------------
         let mut dot_on = self.crosshair.dot.is_some();
         if ui
             .checkbox(&mut dot_on, egui::RichText::new(t("Dot")).strong().color(pal().text))
@@ -3605,7 +3605,7 @@ impl SettingsApp {
         }
         ui.add_space(12.0);
 
-        // --- Кольцо --------------------------------------------------------
+        // --- Ring ----------------------------------------------------------
         let mut ring_on = self.crosshair.ring.is_some();
         if ui
             .checkbox(&mut ring_on, egui::RichText::new(t("Ring")).strong().color(pal().text))
@@ -3623,7 +3623,7 @@ impl SettingsApp {
         }
         ui.add_space(12.0);
 
-        // --- Растровый слой: рисунок ---------------------------------------
+        // --- Raster layer: drawing -----------------------------------------
         subsection_title(ui, t("Raster layers"));
         let mut art_on = self.crosshair.art.is_some();
         if ui
@@ -3679,7 +3679,7 @@ impl SettingsApp {
             .wrap(),
         );
 
-        // --- Положение -----------------------------------------------------
+        // --- Position ------------------------------------------------------
         section_title(ui, t("Position"));
         unit_slider(
             ui,
@@ -3719,8 +3719,8 @@ impl SettingsApp {
         );
     }
 
-    /// Общие для обоих режимов параметры: цвет, прозрачность, яркость,
-    /// обводка, точка в центре (в простом режиме) и кнопки сохранения.
+    /// Parameters shared by both modes: color, opacity, brightness,
+    /// outline, center dot (in simple mode), and save buttons.
     fn controls_appearance(&mut self, ui: &mut egui::Ui) {
         let precision = self.designer_mode.precision();
         section_title(ui, t("Color & look"));
@@ -3798,7 +3798,7 @@ impl SettingsApp {
             );
         }
 
-        // Точка в центре — отдельный слой в простом режиме.
+        // Center dot — a separate layer in simple mode.
         if self.designer_mode == DesignerMode::Simple
             && simple_kind_of(&self.crosshair) != SimpleKind::Dot
         {
@@ -3830,7 +3830,7 @@ impl SettingsApp {
         );
     }
 
-    /// Редактор пиксель-арта 32×32: кисть/ластик, симметрия, отражение, очистка.
+    /// 32×32 pixel-art editor: brush/eraser, symmetry, mirror, clear.
     fn art_editor(&mut self, ui: &mut egui::Ui, max_width: f32) {
         let Some(mut art) = self.crosshair.art else {
             return;
@@ -3882,7 +3882,7 @@ impl SettingsApp {
                 for x in 0..ART_SIZE {
                     if art.get(x, y) {
                         let min = rect.min + egui::vec2(x as f32 * cell, y as f32 * cell);
-                        // +0.5 убирает щели между соседними клетками.
+                        // +0.5 removes seams between adjacent cells.
                         let cell_rect = egui::Rect::from_min_size(
                             min,
                             egui::vec2(cell + 0.5, cell + 0.5),
@@ -3944,8 +3944,8 @@ impl SettingsApp {
                 self.art_last_cell = Some((x, y));
             }
         } else if !primary && !secondary {
-            // Короткий клик мог произойти между кадрами — обрабатываем его
-            // по событию click, чтобы не терять одиночные точки.
+            // A quick click could happen between frames — handle it
+            // via the click event so single dots are not lost.
             if response.clicked() || response.secondary_clicked() {
                 if let Some(pos) = response.interact_pointer_pos() {
                     if rect.contains(pos) {
@@ -3996,8 +3996,8 @@ impl SettingsApp {
                 }
                 ui.add_space(4.0);
 
-                // Текст переносится по ширине карточки, чтобы на узком окне
-                // длинная подпись не уезжала за её пределы.
+                // Text wraps to the card width so on a narrow window
+                // a long label does not overflow.
                 let width = ui.available_width().max(80.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(width, 0.0),
@@ -4073,7 +4073,7 @@ impl SettingsApp {
             );
         });
 
-        // --- Оформление: тема и язык ---------------------------------------
+        // --- Appearance: theme and language --------------------------------
         settings_card(ui, t("Theme and language"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(t("Theme")).small().color(pal().muted));
@@ -4103,7 +4103,7 @@ impl SettingsApp {
             });
         });
 
-        // --- Горячие клавиши -----------------------------------------------
+        // --- Hotkeys -------------------------------------------------------
         let hotkeys_card = settings_card(ui, t("Hotkeys"), |ui| {
             ui.add(
                 egui::Label::new(
@@ -4180,7 +4180,7 @@ impl SettingsApp {
             );
         });
 
-        // --- Обновления -----------------------------------------------------
+        // --- Updates -------------------------------------------------------
         settings_card(ui, t("Updates"), |ui| {
             ui.label(
                 egui::RichText::new(tf("Current version: v{}", &[&update::CURRENT_VERSION]))
@@ -4342,7 +4342,7 @@ impl SettingsApp {
         ui.add_space(4.0);
     }
 
-    /// Модальное окно ввода названия пресета.
+    /// Modal window for entering a preset name.
     fn save_dialog(&mut self, ctx: &egui::Context) {
         if !self.save_dialog_open {
             return;
@@ -4425,7 +4425,7 @@ impl SettingsApp {
         }
     }
 
-    /// Модальное окно на случай, если буфер обмена недоступен при копировании.
+    /// Modal window in case the clipboard is unavailable when copying.
     fn copy_dialog(&mut self, ctx: &egui::Context) {
         let Some(text) = self.copy_fallback.clone() else {
             return;
@@ -4463,7 +4463,7 @@ impl SettingsApp {
                 );
                 ui.add_space(6.0);
 
-                // TextEdit только для выделения и Ctrl+C: правки не сохраняются.
+                // TextEdit is for selection and Ctrl+C only: edits are not saved.
                 let mut shown = text.clone();
                 ui.add(
                     egui::TextEdit::multiline(&mut shown)
@@ -4498,7 +4498,7 @@ impl SettingsApp {
         }
     }
 
-    /// Модальное окно вставки параметров прицела.
+    /// Modal window for pasting crosshair parameters.
     fn import_dialog(&mut self, ctx: &egui::Context) {
         if !self.import_dialog_open {
             return;
@@ -4565,7 +4565,7 @@ impl SettingsApp {
                     }
                 }
 
-                // Ctrl+Enter импортирует, Esc закрывает окно.
+                // Ctrl+Enter imports, Esc closes the window.
                 if ui.input(|input| {
                     input.key_pressed(egui::Key::Enter) && input.modifiers.command
                 }) {
@@ -4654,10 +4654,10 @@ impl eframe::App for SettingsApp {
             }
         }
 
-        // Очередной запуск: окно создано скрытым и должно остаться в трее.
-        // post_rendering eframe в первом кадре принудительно показывает окно,
-        // поэтому сразу просим viewport скрыться (команда выполняется уже
-        // после первого кадра) и дублируем это нативным ShowWindow.
+        // Later launch: the window is created hidden and must stay in the tray.
+        // eframe's post_rendering forces the window visible on the first frame,
+        // so we immediately ask the viewport to hide (the command runs
+        // after the first frame) and reinforce it with native ShowWindow.
         if self.start_hidden {
             self.start_hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -4671,7 +4671,7 @@ impl eframe::App for SettingsApp {
             }
         }
 
-        // Команды из меню трея: показать окно, открыть горячие клавиши, выйти.
+        // Commands from the tray menu: show window, open hotkeys, exit.
         let tray_request = self.tray.as_ref().and_then(|tray| tray.take_request());
         if let Some(request) = tray_request {
             if request.open_hotkeys {
@@ -4696,9 +4696,9 @@ impl eframe::App for SettingsApp {
             }
             if request.exit {
                 self.exiting = true;
-                // Если WM_CLOSE ещё не пришёл от трея (например, окно трея не
-                // успело узнать HWND), закрываем окно сами — тогда eframe
-                // завершится, а on_exit сохранит настройки.
+                // If WM_CLOSE has not yet arrived from the tray (for example, the tray window
+                // has not learned the HWND yet), close the window ourselves — then eframe
+                // exits and on_exit saves the settings.
                 if let Some(hwnd) = hwnd_from_frame(frame) {
                     if !ctx.input(|input| input.viewport().close_requested()) {
                         unsafe {
@@ -4714,8 +4714,8 @@ impl eframe::App for SettingsApp {
             }
         }
 
-        // Крестик окна прячет его в трей. Выход — только через «Выход» в меню
-        // трея; тогда self.exiting уже выставлен и закрытие не отменяется.
+        // The window close button hides the window to the tray. Exit is only via "Exit"
+        // in the tray menu; then self.exiting is already set and closing is not cancelled.
         if ctx.input(|input| input.viewport().close_requested()) && !self.exiting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -4734,23 +4734,23 @@ impl eframe::App for SettingsApp {
             }
         }
 
-        // Оформление (включая цвета собственного заголовка) следует за темой.
+        // Appearance (including custom title bar colors) follows the theme.
         let current_theme = theme::theme();
         if self.titlebar_theme != Some(current_theme) {
             self.titlebar_theme = Some(current_theme);
             configure_style(ctx);
         }
 
-        // Забираем результат проверки обновлений и изменения от оверлея
-        // (горячие клавиши: цикл пресетов, режим прицеливания, сдвиг).
+        // Take the update check result and changes from the overlay
+        // (hotkeys: preset cycling, nudging).
         self.poll_update(ctx);
         self.poll_overlay_changes(ctx);
         self.handle_hotkey_capture(ctx);
 
-        // Раз в 250 мс обновляем состояние — чтобы подхватить переключение F8.
+        // Refresh state every 250 ms to pick up the F8 toggle.
         ctx.request_repaint_after(Duration::from_millis(250));
 
-        // Полоса заголовка рисуется первой, чтобы занять верхнюю кромку окна.
+        // The title bar is drawn first to occupy the top edge of the window.
         self.title_bar(ctx);
         self.left_panel(ctx);
         self.top_panel(ctx);
@@ -4765,7 +4765,7 @@ impl eframe::App for SettingsApp {
                     .inner_margin(egui::Margin::symmetric(pad, 14.0)),
             )
             .show(ctx, |ui| {
-                // Фон рисуем на всю рабочую область, включая внутренние поля.
+                // Draw the background across the whole work area, including inner margins.
                 let bg_rect = ui.max_rect().expand2(egui::vec2(pad, 14.0));
                 let bg_tex = &self.bg_tex[if theme::theme().is_dark() { 1 } else { 0 }];
                 if let Some(texture) = bg_tex {
@@ -4778,7 +4778,7 @@ impl eframe::App for SettingsApp {
                 } else {
                     ui.painter().rect_filled(bg_rect, egui::Rounding::ZERO, pal().bg);
                 }
-                // Мягкое цветное пятно в правом верхнем углу для глубины.
+                // Soft colored blob in the upper-right corner for depth.
                 let dark = theme::theme().is_dark();
                 paint_glow(
                     ui.painter(),
@@ -4791,16 +4791,16 @@ impl eframe::App for SettingsApp {
                     if dark { 20 } else { 12 },
                 );
 
-                // У каждой вкладки своя память прокрутки, чтобы Designer не
-                // открывался прокрученным из-за позиции в My Library.
+                // Each tab has its own scroll memory so Designer does not
+                // open scrolled because of the position in My Library.
                 let scroll_id = match self.view {
                     ViewState::Library => "scroll_library",
                     ViewState::Designer => "scroll_designer",
                     ViewState::Settings => "scroll_settings",
                 };
-                // ScrollArea хэширует соль как egui::Id, поэтому передаём Id, а не
-                // строку — иначе id не совпадёт с тем, под которым ScrollArea
-                // сохраняет своё состояние.
+                // ScrollArea hashes the salt as egui::Id, so pass an Id, not a
+                // string — otherwise the id will not match the one under which ScrollArea
+                // stores its state.
                 let scroll_area_id = ui.make_persistent_id(egui::Id::new(scroll_id));
                 let out = egui::ScrollArea::vertical()
                     .id_salt(scroll_id)
@@ -4814,11 +4814,11 @@ impl eframe::App for SettingsApp {
                         ui.add_space(22.0);
                     });
 
-                // Колесо мыши должно прокручивать активную вкладку, даже если
-                // курсор не над самой областью прокрутки (боковая панель,
-                // верхняя полоса) или если ScrollArea не забрала дельту.
-                // Встроенная прокрутка отрабатывает первой; всё, что осталось,
-                // применяем к состоянию области сами.
+                // The mouse wheel should scroll the active tab even if
+                // the cursor is not over the scroll area itself (sidebar,
+                // top bar) or if ScrollArea did not consume the delta.
+                // Built-in scrolling runs first; apply whatever remains
+                // to the area's state ourselves.
                 let modal_open = self.save_dialog_open
                     || self.copy_fallback.is_some()
                     || self.import_dialog_open;
@@ -4847,10 +4847,10 @@ impl eframe::App for SettingsApp {
                 }
             });
 
-        // Затемнение и модальный «щит» под открытыми диалогами: слой Middle
-        // перехватывает мышь, поэтому клики и колесо не проваливаются к
-        // элементам фона (вкладки, тема, карточки), а окна диалогов лежат
-        // выше — в Order::Foreground.
+        // Dimming and a modal "shield" under open dialogs: the Middle layer
+        // intercepts the mouse, so clicks and wheel events do not leak to
+        // background elements (tabs, theme, cards), while dialog windows sit
+        // above — in Order::Foreground.
         if self.save_dialog_open || self.copy_fallback.is_some() || self.import_dialog_open {
             egui::Area::new(egui::Id::new("dialog_dim"))
                 .order(egui::Order::Middle)
@@ -4875,8 +4875,8 @@ impl eframe::App for SettingsApp {
 
         let len = self.library.saved_crosshairs.len();
         self.card_previews.retain(|index, _| *index < len);
-        // Подписи меню трея (язык, пресеты, имя активного прицела) всегда
-        // синхронны с интерфейсом.
+        // Tray menu labels (language, presets, active crosshair name) are always
+        // in sync with the interface.
         self.publish_tray();
     }
 
@@ -4888,7 +4888,7 @@ impl eframe::App for SettingsApp {
 }
 
 // ---------------------------------------------------------------------------
-// Виджеты
+// Widgets
 // ---------------------------------------------------------------------------
 
 fn nav_button(ui: &mut egui::Ui, selected: bool, tooltip: &str, icon: Icon) -> egui::Response {
@@ -4901,7 +4901,7 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, tooltip: &str, icon: Icon) -> e
     let rounding = egui::Rounding::same(15.0);
 
     if selected {
-        // Мягкая тень и свечение вокруг активного пункта.
+        // Soft shadow and glow around the active item.
         painter.rect_filled(
             rect.translate(egui::vec2(0.0, 4.0)).expand(1.0),
             rounding,
@@ -4941,7 +4941,7 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, tooltip: &str, icon: Icon) -> e
         pal().muted
     };
 
-    // Иконка в мягкой плитке у неактивных пунктов.
+    // Icon in a soft tile for inactive items.
     let icon_center = egui::pos2(rect.center().x, rect.top() + 21.0);
     if !selected {
         let plate = egui::Rect::from_center_size(icon_center, egui::vec2(30.0, 28.0));
@@ -4967,8 +4967,8 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, tooltip: &str, icon: Icon) -> e
         .on_hover_text(tooltip)
 }
 
-/// Переключатель-тумблер: контрастная заливка в положении «включено»,
-/// приглушённая — «выключено».
+/// Toggle switch: contrasting fill in the "on" position,
+/// muted — in the "off" position.
 fn switch_pill(ui: &mut egui::Ui, on: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(46.0, 24.0), egui::Sense::click());
     let hovered = response.hovered();
@@ -5094,8 +5094,8 @@ fn toggle_pill(ui: &mut egui::Ui, on: bool) -> egui::Response {
         .on_hover_text(t("Hide / show overlay"))
 }
 
-/// Логотип OverHUD в шапке: растровый знак «OH» с Санта-шляпой и
-/// название приложения. На очень узких окнах остаётся только знак.
+/// OverHUD logo in the header: raster "OH" mark with a Santa hat and
+/// the app name. On very narrow windows only the mark remains.
 fn brand(ui: &mut egui::Ui, logo: Option<&egui::TextureHandle>) {
     let width = ui.ctx().screen_rect().width();
     let dark = theme::theme().is_dark();
@@ -5141,7 +5141,7 @@ fn brand(ui: &mut egui::Ui, logo: Option<&egui::TextureHandle>) {
     });
 }
 
-// --- Кнопки ----------------------------------------------------------------
+// --- Buttons --------------------------------------------------------
 
 #[derive(Clone, Copy)]
 struct ButtonPalette {
@@ -5154,9 +5154,9 @@ struct ButtonPalette {
     rounding: f32,
 }
 
-/// Кнопка с мягким скруглением и живой реакцией на наведение/нажатие.
-/// Цвета состояний задаются через локальный стиль, поэтому `.fill()` не
-/// блокирует hover-эффекты.
+/// Button with soft rounding and live hover/press feedback.
+/// State colors are set via local style, so `.fill()` does not
+/// block hover effects.
 fn soft_button(
     ui: &mut egui::Ui,
     text: egui::RichText,
@@ -5259,7 +5259,7 @@ fn top_action(ui: &mut egui::Ui, text: &str) -> egui::Response {
     )
 }
 
-/// Небольшая кнопка-переключатель (чип) для выбора формы/режима/инструмента.
+/// Small toggle button (chip) for selecting shape/mode/tool.
 fn chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     if selected {
         soft_button(
@@ -5281,7 +5281,7 @@ fn chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response
     }
 }
 
-/// Основная контрастная кнопка (акцентная заливка).
+/// Primary contrasting button (accent fill).
 fn accent_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
     accent_button_sized(ui, label, width, 12.5)
 }
@@ -5298,7 +5298,7 @@ fn accent_button_sized(ui: &mut egui::Ui, label: &str, width: f32, size: f32) ->
     )
 }
 
-/// Вторичная кнопка с нейтральной заливкой и тонкой рамкой.
+/// Secondary button with neutral fill and a thin border.
 fn ghost_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
     ghost_button_sized(ui, label, width, 12.5)
 }
@@ -5312,7 +5312,7 @@ fn ghost_button_sized(ui: &mut egui::Ui, label: &str, width: f32, size: f32) -> 
     )
 }
 
-/// Вторичная кнопка удаления: красный текст на мягкой красной подложке.
+/// Secondary delete button: red text on a soft red background.
 fn delete_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
     delete_button_sized(ui, label, width, 12.5)
 }
@@ -5326,7 +5326,7 @@ fn delete_button_sized(ui: &mut egui::Ui, label: &str, width: f32, size: f32) ->
     )
 }
 
-/// Заголовок секции внутри карточки Designer.
+/// Section heading inside the Designer card.
 fn section_title(ui: &mut egui::Ui, title: &str) {
     ui.add_space(16.0);
     ui.horizontal(|ui| {
@@ -5343,7 +5343,7 @@ fn section_title(ui: &mut egui::Ui, title: &str) {
     ui.add_space(5.0);
 }
 
-/// Подзаголовок внутри секции (например, «Векторные слои»).
+/// Subheading inside a section (for example, "Vector layers").
 fn subsection_title(ui: &mut egui::Ui, title: &str) {
     ui.add_space(7.0);
     ui.horizontal(|ui| {
@@ -5359,8 +5359,8 @@ fn subsection_title(ui: &mut egui::Ui, title: &str) {
     ui.add_space(4.0);
 }
 
-/// Строка «подпись + ползунок» с единым форматированием. Ползунок занимает
-/// всю доступную ширину карточки, чтобы длинные ряды не выглядели обрезанными.
+/// "Label + slider" row with unified formatting. The slider takes
+/// the full available card width so long rows do not look clipped.
 fn slider_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -5386,9 +5386,9 @@ fn slider_row(
     .changed()
 }
 
-/// Форматирует число с точностью до `max_decimals` знаков, убирая лишние
-/// нули справа: `11.5`, а не `11.50`; `8`, а не `8.0`. Точность сохраняется,
-/// пока она действительно нужна (например, `11.4963` в Extended).
+/// Formats a number to `max_decimals` decimal places, trimming extra
+/// trailing zeros: `11.5`, not `11.50`; `8`, not `8.0`. Precision is kept
+/// only where actually needed (for example, `11.4963` in Extended).
 fn format_slider_number(value: f64, max_decimals: usize) -> String {
     if !value.is_finite() {
         return value.to_string();
@@ -5411,7 +5411,7 @@ fn format_slider_number(value: f64, max_decimals: usize) -> String {
     text
 }
 
-/// Ползунок размера в условных единицах (не в пикселях).
+/// Size slider in arbitrary units (not pixels).
 fn unit_slider(
     ui: &mut egui::Ui,
     label: &str,
@@ -5422,8 +5422,8 @@ fn unit_slider(
     slider_row(ui, label, value, range, precision, t(" u"))
 }
 
-/// Строка луча креста: галочка видимости + длина. Подписи выровнены по
-/// фиксированной колонке, поэтому ползунки всех лучей начинаются на одной оси.
+/// Cross arm row: visibility checkbox + length. Labels are aligned to
+/// a fixed column, so all arm sliders start on the same axis.
 fn ray_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -5456,7 +5456,7 @@ fn ray_row(
     });
 }
 
-/// Строка «подпись + пикер цвета слоя» (цвет хранится в RGBA).
+/// "Label + layer color picker" row (color is stored as RGBA).
 fn layer_color_row(ui: &mut egui::Ui, label: &str, color: &mut [u8; 4]) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -5468,7 +5468,7 @@ fn layer_color_row(ui: &mut egui::Ui, label: &str, color: &mut [u8; 4]) {
     });
 }
 
-/// Клетка сетки 32×32 под точкой `pos` (координаты экрана).
+/// 32×32 grid cell under point `pos` (screen coordinates).
 fn art_cell_at(rect: egui::Rect, cell: f32, pos: egui::Pos2) -> (usize, usize) {
     let x = (((pos.x - rect.left()) / cell).floor() as i32).clamp(0, ART_SIZE as i32 - 1) as usize;
     let y = (((pos.y - rect.top()) / cell).floor() as i32).clamp(0, ART_SIZE as i32 - 1) as usize;
@@ -5483,8 +5483,8 @@ fn set_art_cell(art: &mut PixelArt, x: usize, y: usize, on: bool, symmetric: boo
     }
 }
 
-/// Рисует линию Брезенхэма между клетками, чтобы быстрый жест мышью не
-/// оставлял разрывов.
+/// Draws a Bresenham line between cells so a quick mouse gesture does not
+/// leave gaps.
 fn paint_art_line(
     art: &mut PixelArt,
     x0: i32,
@@ -5520,10 +5520,10 @@ fn paint_art_line(
 }
 
 // ---------------------------------------------------------------------------
-// Карточка библиотеки
+// Library card
 // ---------------------------------------------------------------------------
 
-/// Кнопка-действие на карточке библиотеки.
+/// Action button on a library card.
 struct LibraryAction {
     use_preset: bool,
     edit: bool,
@@ -5531,7 +5531,7 @@ struct LibraryAction {
     delete: bool,
 }
 
-/// Короткое описание слоёв прицела для карточки.
+/// Short summary of the crosshair layers for the card.
 fn summarize_crosshair(crosshair: &Crosshair) -> String {
     let mut names: Vec<&str> = Vec::new();
     if let Some(cross) = &crosshair.cross {
@@ -5565,7 +5565,7 @@ fn summarize_crosshair(crosshair: &Crosshair) -> String {
     )
 }
 
-/// Карточка сохранённого прицела: превью, название, дата и кнопки.
+/// Saved crosshair card: preview, name, date, and buttons.
 fn library_card(
     ui: &mut egui::Ui,
     width: f32,
@@ -5595,7 +5595,7 @@ fn library_card(
         .show(ui, |ui| {
             ui.set_width((width - 28.0).max(120.0));
             ui.vertical(|ui| {
-                // Превью прицела тем же рендером, что и оверлей.
+                // Crosshair preview with the same renderer as the overlay.
                 let preview_height = clamp_value(ui.available_width() * 0.42, 100.0, 136.0);
                 let (rect, _) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), preview_height),
@@ -5732,11 +5732,11 @@ fn library_card(
 }
 
 // ---------------------------------------------------------------------------
-// Мелкие элементы интерфейса
+// Small UI elements
 // ---------------------------------------------------------------------------
 
-/// Карточка с зелёной обводкой: жирный заголовок и необязательное
-/// серое пояснение мелким шрифтом.
+/// Card with a green outline: bold title and an optional
+/// gray description in small type.
 fn notification_card(ui: &mut egui::Ui, title: &str, hint: Option<&str>) {
     let response = egui::Frame::none()
         .fill(pal().toast_bg)
@@ -5830,14 +5830,14 @@ fn view_heading(ui: &mut egui::Ui, title: &str, subtitle: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// Рисование
+// Drawing
 // ---------------------------------------------------------------------------
 
-/// Санта-шляпа: красный колпак с белой опушкой и помпоном.
+/// Santa hat: red cap with white trim and a pom-pom.
 ///
-/// `base_center` — середина опушки, `width` — ширина шляпы, `tilt` — наклон
-/// в радианах (положительный — колпак заваливается вправо). Рисуется
-/// процедурно, без картинок, и масштабируется под любой размер логотипа.
+/// `base_center` — middle of the trim, `width` — hat width, `tilt` — tilt
+/// in radians (positive tilts the cap to the right). Drawn
+/// procedurally, without images, and scales to any logo size.
 fn draw_santa_hat(painter: &egui::Painter, base_center: egui::Pos2, width: f32, tilt: f32) {
     if width < 4.0 {
         return;
@@ -5856,20 +5856,20 @@ fn draw_santa_hat(painter: &egui::Painter, base_center: egui::Pos2, width: f32, 
     let brim_right = p(0.58, 0.0);
     let tip = p(0.70, -0.98);
 
-    // Колпак.
+    // Cap.
     painter.add(egui::Shape::convex_polygon(
         vec![brim_left, brim_right, tip],
         red,
         egui::Stroke::new((width * 0.045).max(1.0), red_dark),
     ));
-    // Складка ткани для объёма.
+    // Fabric fold for depth.
     painter.add(egui::Shape::convex_polygon(
         vec![p(-0.28, -0.20), p(0.04, -0.22), p(0.30, -0.62)],
         red_dark,
         egui::Stroke::NONE,
     ));
 
-    // Белая опушка с закруглёнными концами.
+    // White trim with rounded ends.
     let brim_w = (width * 0.27).max(2.0);
     painter.line_segment([brim_left, brim_right], egui::Stroke::new(brim_w, white));
     painter.circle_filled(brim_left, brim_w * 0.5, white);
@@ -5880,7 +5880,7 @@ fn draw_santa_hat(painter: &egui::Painter, base_center: egui::Pos2, width: f32, 
         painter.circle_filled(dot, (brim_w * 0.22).max(1.0), white_dim);
     }
 
-    // Помпон на кончике.
+    // Pom-pom at the tip.
     let pom = tip + rot(egui::vec2(0.02, 0.03)) * width;
     let pom_r = (width * 0.21).max(2.0);
     painter.circle_filled(pom, pom_r, white);
@@ -5891,10 +5891,10 @@ fn draw_santa_hat(painter: &egui::Painter, base_center: egui::Pos2, width: f32, 
     );
 }
 
-/// Маленький логотип для рельса и узкой шапки: знак OverHUD с Санта-шляпой.
+/// Small logo for the rail and narrow header: OverHUD mark with a Santa hat.
 ///
-/// Если растровый ассет `assets/logo.rgba` загружен, рисуется он (это
-/// присланный логотип); иначе используется векторный запасной значок.
+/// If the raster asset `assets/logo.rgba` is loaded, it is drawn (this is
+/// the provided logo); otherwise the vector fallback mark is used.
 fn draw_logo(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -5904,9 +5904,9 @@ fn draw_logo(
     if let Some(texture) = texture {
         let [tw, th] = texture.size();
         if tw > 0 && th > 0 {
-            // Логотип нарисован для тёмного фона: подкладываем тёмную
-            // скруглённую плитку, чтобы белая опушка шапки читалась и в
-            // светлой теме.
+            // The logo is drawn for a dark background: place a dark
+            // rounded tile behind it so the white hat trim stays visible in
+            // the light theme too.
             let badge = egui::Rect::from_center_size(rect.center(), rect.size());
             painter.rect_filled(
                 badge,
@@ -6026,8 +6026,8 @@ fn draw_icon(painter: &egui::Painter, icon: Icon, rect: egui::Rect, color: egui:
     }
 }
 
-/// Ориентиры внутри области превью: окружности и линии через центр экрана.
-/// Рисуются под прозрачным изображением прицела.
+/// Guides inside the preview area: circles and lines through the screen center.
+/// Drawn underneath the transparent crosshair image.
 fn paint_preview_guides(painter: &egui::Painter, rect: egui::Rect) {
     let center = rect.center();
     let radius = rect.width().min(rect.height()) * 0.5;
@@ -6055,10 +6055,10 @@ fn paint_preview_guides(painter: &egui::Painter, rect: egui::Rect) {
 }
 
 // ---------------------------------------------------------------------------
-// Тема и окно
+// Theme and window
 // ---------------------------------------------------------------------------
 
-/// Позиция курсора в физических пикселях экрана.
+/// Cursor position in physical screen pixels.
 #[cfg(windows)]
 fn win32_cursor_pos() -> Option<(i32, i32)> {
     use windows::Win32::Foundation::POINT;
@@ -6070,7 +6070,7 @@ fn win32_cursor_pos() -> Option<(i32, i32)> {
     Some((point.x, point.y))
 }
 
-/// Внешний прямоугольник окна (left, top, right, bottom) в физических пикселях.
+/// Outer window rectangle (left, top, right, bottom) in physical pixels.
 #[cfg(windows)]
 fn win32_window_rect(hwnd: windows::Win32::Foundation::HWND) -> Option<(i32, i32, i32, i32)> {
     use windows::Win32::Foundation::RECT;
@@ -6082,7 +6082,7 @@ fn win32_window_rect(hwnd: windows::Win32::Foundation::HWND) -> Option<(i32, i32
     Some((rect.left, rect.top, rect.right, rect.bottom))
 }
 
-/// Перемещает/изменяет размер окна без активации и без изменения Z-порядка.
+/// Moves/resizes the window without activation or changing Z-order.
 #[cfg(windows)]
 fn win32_set_window_rect(hwnd: windows::Win32::Foundation::HWND, rect: (i32, i32, i32, i32)) {
     use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
@@ -6112,8 +6112,8 @@ fn hwnd_from_frame(frame: &eframe::Frame) -> Option<windows::Win32::Foundation::
     }
 }
 
-/// Ставит окно настроек ровно по центру рабочей области основного монитора
-/// (без вылезания за панель задач) на любом разрешении.
+/// Places the settings window exactly at the center of the primary monitor work area
+/// (without overlapping the taskbar) at any resolution.
 #[cfg(windows)]
 fn center_settings_window(frame: &eframe::Frame) {
     use windows::Win32::Foundation::{HWND, RECT};
@@ -6134,7 +6134,7 @@ fn center_settings_window(frame: &eframe::Frame) {
         {
             return;
         }
-        // Разница между внешним и внутренним размером: рамка + заголовок.
+        // Difference between outer and inner size: frame + title bar.
         let extra_w = ((window_rect.right - window_rect.left)
             - (client_rect.right - client_rect.left))
             .max(0);
@@ -6154,7 +6154,7 @@ fn center_settings_window(frame: &eframe::Frame) {
             return;
         }
 
-        // Клиентская часть не должна вылезать за рабочую область.
+        // The client area must not extend beyond the work area.
         let max_client_w = (work_w - extra_w - 16).max(320);
         let max_client_h = (work_h - extra_h - 16).max(360);
         let mut client_w = (client_rect.right - client_rect.left).min(max_client_w);
@@ -6263,8 +6263,8 @@ fn configure_style(ctx: &egui::Context) {
     style.spacing.window_margin = egui::Margin::same(18.0);
     style.spacing.menu_margin = egui::Margin::same(8.0);
 
-    // Тонкий плавающий скроллбар, который слегка виден всегда и
-    // проявляется при наведении — как в современных редакторах.
+    // Thin floating scrollbar that is always slightly visible and
+    // becomes prominent on hover — like in modern editors.
     let mut scroll = egui::style::ScrollStyle::floating();
     scroll.floating = true;
     scroll.bar_width = 10.0;
@@ -6322,19 +6322,19 @@ mod tests {
     fn base64_url_roundtrip_restores_json() {
         let code = base64_url_encode(SAMPLE_JSON.as_bytes());
         assert_eq!(code, SAMPLE_CODE);
-        let decoded = base64_url_decode(&code).expect("код должен декодироваться");
+        let decoded = base64_url_decode(&code).expect("code must decode");
         assert_eq!(String::from_utf8(decoded).expect("UTF-8"), SAMPLE_JSON);
     }
 
     #[test]
     fn base64_url_decode_tolerates_padding_and_whitespace() {
-        let decoded = base64_url_decode("Zm9v\nYmFy==").expect("код должен декодироваться");
+        let decoded = base64_url_decode("Zm9v\nYmFy==").expect("code must decode");
         assert_eq!(decoded, b"foobar");
     }
 
     #[test]
     fn base64_url_decode_rejects_garbage() {
-        assert!(base64_url_decode("не-base64").is_err());
+        assert!(base64_url_decode("not*base64").is_err());
         assert!(base64_url_decode("Z").is_err());
     }
 
@@ -6354,14 +6354,14 @@ mod tests {
 
     #[test]
     fn legacy_share_payload_reads_back_from_code() {
-        let payload = decode_share_payload(SAMPLE_CODE).expect("payload должен читаться");
+        let payload = decode_share_payload(SAMPLE_CODE).expect("payload must be readable");
         assert_eq!(payload.kind, "cross");
         assert_eq!(payload.name, "Custom Crosshair");
         assert_eq!(payload.color, vec![0, 255, 127, 255]);
         assert!((payload.thickness - 2.0).abs() < f32::EPSILON);
         assert!((payload.gap - 6.0).abs() < f32::EPSILON);
         assert!((payload.length - 42.0).abs() < f32::EPSILON);
-        // Новые поля в старом коде отсутствуют — serde подставляет дефолты.
+        // New fields are absent in old code — serde substitutes defaults.
         assert!((payload.brightness - 100.0).abs() < f32::EPSILON);
         assert!(payload.outline);
         assert_eq!(payload.outline_color, vec![0, 0, 0, 255]);
@@ -6386,42 +6386,42 @@ mod tests {
             cross.round_caps = true;
         }
 
-        let text = encode_crosshair_payload(&original).expect("сериализация");
+        let text = encode_crosshair_payload(&original).expect("serialization");
         let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
         assert_eq!(value["format"], "crosshair-overlay");
         assert_eq!(value["version"], 1);
-        // В буфере только параметры прицела: никаких ссылок, дат и имён.
+        // Clipboard contains only crosshair parameters: no links, dates, or names.
         assert!(value.get("name").is_none());
         assert!(value.get("created").is_none());
         assert!(!text.contains("http"));
 
-        let (_, parsed) = parse_import_text(&text).expect("разбор");
+        let (_, parsed) = parse_import_text(&text).expect("parse");
         assert_eq!(parsed, original.sanitized());
     }
 
     #[test]
     fn import_accepts_raw_crosshair_and_legacy_share_link() {
         let raw = serde_json::to_string(&Crosshair::default()).expect("JSON");
-        let (_, parsed) = parse_import_text(&raw).expect("голый Crosshair читается");
+        let (_, parsed) = parse_import_text(&raw).expect("bare Crosshair is readable");
         assert_eq!(parsed, Crosshair::default().sanitized());
 
         let link = format!("https://example.com/?d={SAMPLE_CODE}");
-        let (name, legacy) = parse_import_text(&link).expect("старая ссылка читается");
+        let (name, legacy) = parse_import_text(&link).expect("old link is readable");
         assert_eq!(name, "Custom Crosshair");
         let cross = legacy.cross.expect(t("cross"));
         assert!((cross.gap - 6.0).abs() < f32::EPSILON);
         assert!((cross.len_top - 42.0).abs() < f32::EPSILON);
         let _ = crosshair_from_value(serde_json::from_str(SAMPLE_JSON).expect("value"));
 
-        assert!(parse_import_text("просто текст").is_err());
+        assert!(parse_import_text("just text").is_err());
         assert!(parse_import_text("").is_err());
     }
 
     #[test]
     fn library_json_roundtrip_keeps_full_presets() {
         let library = LibraryState::seeded();
-        let json = library.to_json().expect("сериализация библиотеки");
-        let restored = LibraryState::from_json(&json).expect("разбор библиотеки");
+        let json = library.to_json().expect("library serialization");
+        let restored = LibraryState::from_json(&json).expect("library parse");
 
         assert_eq!(
             restored.saved_crosshairs.len(),
@@ -6444,7 +6444,7 @@ mod tests {
             {"name":"Neon Fang","created":"05.12.2026","kind":"cross","thickness":2.0,"gap":6.0,"length":42.0,"color":[0,255,127,255],"opacity":255},
             {"name":"  ","kind":"dot","thickness":4.0,"gap":0.0,"length":0.0,"color":[230,232,235,255],"opacity":255,"brightness":200.0,"outline":true,"outline_color":[0,0,0,255],"outline_thickness":0.5,"dot":false,"dot_size":2.0}
         ]"#;
-        let library = LibraryState::from_json(old).expect("старый формат читается");
+        let library = LibraryState::from_json(old).expect("old format is readable");
         assert_eq!(library.saved_crosshairs.len(), 2);
         assert_eq!(library.saved_crosshairs[0].name, "Neon Fang");
         let cross = library.saved_crosshairs[0]
@@ -6456,32 +6456,32 @@ mod tests {
         assert_eq!(library.saved_crosshairs[1].name, t("Untitled"));
         assert!(library.saved_crosshairs[1].crosshair.dot.is_some());
 
-        let empty = LibraryState::from_json("[]").expect("пустой массив читается");
+        let empty = LibraryState::from_json("[]").expect("empty array is readable");
         assert!(empty.saved_crosshairs.is_empty());
     }
 
     #[test]
     fn library_json_rejects_unknown_kind_and_wrong_color() {
         let bad_kind = r#"[{"name":"X","kind":"star","thickness":2.0,"gap":0.0,"length":10.0,"color":[0,255,0,255],"opacity":255}]"#;
-        let error = LibraryState::from_json(bad_kind).expect_err("неизвестный тип — ошибка");
+        let error = LibraryState::from_json(bad_kind).expect_err("unknown type — error");
         assert!(format!("{error:#}").contains("unknown type"), "{error:#}");
 
         let bad_color = r#"[{"name":"X","kind":"dot","color":[0,255,0],"opacity":255}]"#;
-        let error = LibraryState::from_json(bad_color).expect_err("неполный цвет — ошибка");
+        let error = LibraryState::from_json(bad_color).expect_err("incomplete color — error");
         assert!(format!("{error:#}").contains("four RGBA channels"), "{error:#}");
     }
 
     #[test]
     fn legacy_presets_fill_missing_or_broken_sizes_with_defaults() {
         let missing = r#"[{"name":"Old","kind":"cross","color":[0,255,127,255],"opacity":255}]"#;
-        let library = LibraryState::from_json(missing).expect("без размеров читается");
+        let library = LibraryState::from_json(missing).expect("readable without sizes");
         let cross = library.saved_crosshairs[0].crosshair.cross.expect(t("cross"));
         assert!((cross.thickness - 2.0).abs() < f32::EPSILON);
         assert!((cross.gap - 3.0).abs() < f32::EPSILON);
         assert!((cross.len_top - 5.0).abs() < f32::EPSILON);
 
         let broken = r#"[{"name":"Broken","kind":"cross","thickness":0.0,"gap":-5.0,"length":0.0,"color":[0,255,127,255],"opacity":255}]"#;
-        let library = LibraryState::from_json(broken).expect("нулевые размеры исправляются");
+        let library = LibraryState::from_json(broken).expect("zero sizes are fixed");
         let cross = library.saved_crosshairs[0].crosshair.cross.expect(t("cross"));
         assert!((cross.thickness - 2.0).abs() < f32::EPSILON);
         assert!((cross.gap - 3.0).abs() < f32::EPSILON);
@@ -6569,11 +6569,11 @@ mod tests {
         assert_eq!(opacity_percent(255), 100.0);
         assert_eq!(opacity_percent(0), 0.0);
         let half = opacity_percent(128);
-        assert!((half - 50.2).abs() < 0.2, "получилось {half}");
+        assert!((half - 50.2).abs() < 0.2, "got {half}");
     }
 
-    // Тип egui используется в тестах косвенно через модуль; это подавляет
-    // предупреждение о неиспользуемом импорте в некоторых конфигурациях.
+    // The egui type is used in tests indirectly through the module; this suppresses
+    // the unused import warning in some configurations.
     #[test]
     fn palette_color_helpers_compile() {
         let color: egui::Color32 = egui::Color32::WHITE;
@@ -6586,19 +6586,19 @@ mod tests {
         use crate::crosshair::PixelArt;
 
         let mut art = PixelArt::default();
-        // Горизонтальная линия без симметрии: 5 клеток подряд.
+        // Horizontal line without symmetry: 5 cells in a row.
         paint_art_line(&mut art, 2, 3, 6, 3, true, false);
         for x in 2..=6 {
-            assert!(art.get(x, 3), "клетка {x},3 должна быть закрашена");
+            assert!(art.get(x, 3), "cell {x},3 must be filled");
         }
         assert!(!art.get(1, 3));
         assert!(!art.get(7, 3));
 
-        // Ластик стирает ту же линию.
+        // The eraser removes the same line.
         paint_art_line(&mut art, 2, 3, 6, 3, false, false);
         assert!(art.is_empty());
 
-        // Симметрия отражает клетку по обеим осям.
+        // Symmetry mirrors the cell on both axes.
         set_art_cell(&mut art, 4, 5, true, true);
         assert!(art.get(4, 5));
         assert!(art.get(27, 5));
@@ -6610,18 +6610,18 @@ mod tests {
     fn slider_numbers_trim_trailing_zeros_but_keep_precision() {
         use super::format_slider_number;
 
-        // Extended: вплоть до 4 знаков, без принудительных нулей справа.
+        // Extended: up to 4 decimals, without forced trailing zeros.
         assert_eq!(format_slider_number(2.0, 4), "2");
         assert_eq!(format_slider_number(11.5, 4), "11.5");
         assert_eq!(format_slider_number(11.5034, 4), "11.5034");
         assert_eq!(format_slider_number(0.0001, 4), "0.0001");
         assert_eq!(format_slider_number(-0.00001, 4), "0");
         assert_eq!(format_slider_number(8.0, 4), "8");
-        // Simple: шаг 0.5, но целые значения не получают лишний «.0».
+        // Simple: step 0.5, but integer values do not get an extra ".0".
         assert_eq!(format_slider_number(161.0, 1), "161");
         assert_eq!(format_slider_number(8.5, 1), "8.5");
         assert_eq!(format_slider_number(3.0, 1), "3");
-        // Отрицательные и особые значения.
+        // Negative and special values.
         assert_eq!(format_slider_number(-2.5, 4), "-2.5");
         assert_eq!(format_slider_number(f64::NAN, 4), "NaN");
     }

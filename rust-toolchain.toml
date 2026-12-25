@@ -1,5 +1,5 @@
 [toolchain]
-# Собираем GNU-тулчейном: он не требует Visual Studio Build Tools и
-# самодостаточен (линкер MinGW-w64 прописан в .cargo/config.toml).
+# Build with the GNU toolchain: it does not require Visual Studio Build Tools
+# and is self-contained (the MinGW-w64 linker is configured in .cargo/config.toml).
 channel = "stable-x86_64-pc-windows-gnu"
 profile = "minimal"

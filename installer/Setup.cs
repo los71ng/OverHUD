@@ -1,23 +1,23 @@
-﻿// OverHUD — установщик (setup) и деинсталлятор.
+﻿// OverHUD — installer (setup) and uninstaller.
 //
-// Собирается компилятором C# из состава .NET Framework 4.x (csc.exe),
-// который есть в любой Windows 10/11. Исполняемый файл приложения
-// (overhud.exe) встраивается в установщик как управляемый ресурс
+// Built with the C# compiler included in .NET Framework 4.x (csc.exe),
+// which is available on any Windows 10/11. The application executable
+// (overhud.exe) is embedded into the installer as a managed resource
 // "OverHUDPayload".
 //
-// Возможности:
-//   * мастер установки: выбор папки, ярлык на рабочем столе, запуск после
-//     установки;
-//   * установка в %LOCALAPPDATA%\Programs\OverHUD (без прав
-//     администратора);
-//   * ярлыки в меню «Пуск» и на рабочем столе;
-//   * регистрация в «Приложениях и возможностях» Windows (HKCU Uninstall)
-//     с деинсталлятором uninstall.exe;
-//   * тихий режим: OverHUD-Setup.exe /S [/D=путь]
-//     и удаление: uninstall.exe /S (или /uninstall);
-//   * при обновлении автоматически закрывает запущенную копию приложения.
+// Features:
+//   * installation wizard: folder selection, desktop shortcut, launch after
+//     installation;
+//   * installs to %LOCALAPPDATA%\Programs\OverHUD (no administrator
+//     rights required);
+//   * Start menu and desktop shortcuts;
+//   * registration in Windows "Apps & features" (HKCU Uninstall)
+//     with the uninstall.exe uninstaller;
+//   * silent mode: OverHUD-Setup.exe /S [/D=path]
+//     and removal: uninstall.exe /S (or /uninstall);
+//   * on upgrade, automatically closes the running copy of the app.
 //
-// Синтаксис C# 5 (компилятор .NET Framework 4.8).
+// C# 5 syntax (compiler from .NET Framework 4.8).
 
 using System;
 using System.Diagnostics;
@@ -190,7 +190,7 @@ static class Installer
         }
         catch
         {
-            // Реестр недоступен — используем путь по умолчанию.
+            // Registry is unavailable — fall back to the default path.
         }
         return DefaultInstallDir();
     }
@@ -220,7 +220,7 @@ static class Installer
         }
     }
 
-    /// Закрывает запущенную копию приложения, чтобы можно было перезаписать exe.
+    /// Closes the running copy of the application so the exe can be overwritten.
     public static void StopRunningApp()
     {
         Process[] processes = Process.GetProcessesByName(Program.AppProcessName);
@@ -240,7 +240,7 @@ static class Installer
             }
             catch
             {
-                // Процесс уже завершился или недоступен.
+                // The process has already exited or is unavailable.
             }
             finally
             {
@@ -249,7 +249,7 @@ static class Installer
         }
     }
 
-    /// Устанавливает приложение в dir. status может быть null.
+    /// Installs the application into dir. status may be null.
     public static void Install(string dir, bool desktopShortcut, bool launch, Action<string> status)
     {
         if (string.IsNullOrEmpty(dir) || !Path.IsPathRooted(dir))
@@ -320,7 +320,7 @@ static class Installer
             }
             catch
             {
-                // Ярлык всё равно позволит запустить приложение вручную.
+                // The shortcut will still let the user launch the app manually.
             }
         }
     }
@@ -340,15 +340,15 @@ static class Installer
         }
         catch
         {
-            // Ключа уже нет.
+            // The key no longer exists.
         }
 
         string exe = Path.Combine(dir, Program.AppExe);
         string uninstaller = Path.Combine(dir, Program.UninstallExe);
         string selfExe = Assembly.GetExecutingAssembly().Location;
 
-        // Если это запущенный uninstall.exe, его нельзя удалить до выхода
-        // процесса — папку додчистит cmd после завершения.
+        // If this is the running uninstall.exe, it cannot be deleted before the
+        // process exits — cmd will finish cleaning up the folder afterwards.
         if (File.Exists(exe))
         {
             TryDeleteFile(exe);
@@ -364,7 +364,7 @@ static class Installer
             return;
         }
 
-        // Ставим отложенное удаление папки: ждём 2 секунды и удаляем всё.
+        // Schedule folder deletion: wait 2 seconds and remove everything.
         try
         {
             string quoted = dir.Replace("\"", "");
@@ -377,7 +377,7 @@ static class Installer
         }
         catch
         {
-            // Папка останется — пользователь сможет удалить её вручную.
+            // The folder will remain — the user can delete it manually.
         }
     }
 
@@ -414,7 +414,7 @@ static class Installer
             }
             catch
             {
-                // Размер не критичен.
+                // Size is not critical.
             }
         }
     }
@@ -453,7 +453,7 @@ static class Installer
         }
         catch
         {
-            // Файл занят или уже удалён.
+            // The file is busy or already deleted.
         }
     }
 
@@ -468,7 +468,7 @@ static class Installer
         }
         catch
         {
-            // Не критично.
+            // Not critical.
         }
     }
 }
@@ -705,7 +705,7 @@ sealed class SetupForm : Form
             }
             catch
             {
-                // Запустим вручную из ярлыка.
+                // Launch it manually from the shortcut.
             }
         }
     }
@@ -733,7 +733,7 @@ sealed class SetupForm : Form
         base.OnFormClosing(e);
         if (!installed && installButton.Visible == false && !cancelButton.Enabled)
         {
-            // Идёт установка — не даём закрыть окно посередине.
+            // Installation is in progress — prevent closing the window midway.
             e.Cancel = true;
         }
     }

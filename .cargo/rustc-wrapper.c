@@ -1,16 +1,17 @@
 /*
- * rustc-wrapper.exe — обёртка для rustc при сборке проекта (MinGW toolchain).
+ * rustc-wrapper.exe — a wrapper around rustc when building the project (MinGW toolchain).
  *
- * Зачем: rustc для raw-dylib зависимостей (windows-sys, libloading и др.)
- * вызывает dlltool.exe, который ищется в PATH. В чистой системе PATH может
- * не содержать каталог MinGW, и сборка падает с
+ * Why: for raw-dylib dependencies (windows-sys, libloading, etc.) rustc
+ * invokes dlltool.exe, which is looked up in PATH. On a clean system PATH may
+ * not contain the MinGW directory, and the build fails with
  *   error calling dlltool 'dlltool.exe': program not found.
  *
- * Обёртка добавляет каталог MinGW в PATH дочернего процесса rustc и
- * запускает rustc с теми же аргументами. Сделана на C (а не .cmd), потому
- * что командная строка rustc для windows-sys длиннее лимита cmd.exe (8191).
+ * The wrapper prepends the MinGW directory to the PATH of the child rustc
+ * process and launches rustc with the same arguments. It is written in C
+ * (rather than .cmd) because the rustc command line for windows-sys exceeds
+ * the cmd.exe limit (8191 characters).
  *
- * Сборка:
+ * Build:
  *   C:\Users\Public\mingw\mingw64\bin\gcc.exe -O2 -o rustc-wrapper.exe rustc-wrapper.c
  */
 #include <windows.h>
@@ -22,8 +23,8 @@
 #define PATH_CAP 32768
 #define CMD_CAP 131072
 
-/* Добавляет аргумент в командную строку с корректным экранированием
- * (правила CommandLineToArgvW). Возвращает новую длину или -1. */
+/* Appends an argument to a command line with proper escaping
+ * (CommandLineToArgvW rules). Returns the new length, or -1. */
 static int append_arg(wchar_t *out, int len, int cap, const wchar_t *arg) {
     const wchar_t *p;
     int need_quotes = (*arg == L'\0');

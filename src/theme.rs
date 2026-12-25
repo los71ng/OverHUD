@@ -1,14 +1,14 @@
-//! Темы оформления OverHUD: тёмная (тёмно-синяя, navy) и светлая.
+//! OverHUD appearance themes: dark (deep navy) and light.
 //!
-//! Палитра хранится в глобальной переменной (атомарный индекс), чтобы
-//! любые функции отрисовки могли получить актуальные цвета через [`pal`]
-//! без протаскивания палитры через все сигнатуры.
+//! The palette is stored in a global variable (an atomic index) so any
+//! drawing function can obtain the current colors via [`pal`] without
+//! threading the palette through every signature.
 
 use eframe::egui::Color32;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Тема оформления окна настроек.
+/// Appearance theme of the settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
@@ -25,7 +25,7 @@ impl Theme {
     }
 }
 
-/// Полный набор цветов интерфейса.
+/// Complete set of interface colors.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub bg: Color32,
@@ -44,7 +44,7 @@ pub struct Palette {
     pub muted_dim: Color32,
     pub accent: Color32,
     pub accent_dim: Color32,
-    /// Текст/ползунок поверх акцентной заливки.
+    /// Text/slider drawn on top of the accent fill.
     pub on_accent: Color32,
     pub danger: Color32,
     pub danger_bg: Color32,
@@ -55,9 +55,9 @@ pub struct Palette {
     pub widget_bg: Color32,
     pub widget_hover: Color32,
     pub selection_bg: Color32,
-    /// Тонкий блик по верхней кромке карточек.
+    /// Thin highlight along the top edge of cards.
     pub card_top: Color32,
-    /// Мягкое цветное свечение фона/логотипа.
+    /// Soft colored glow of the background/logo.
     pub glow: Color32,
 }
 
@@ -131,12 +131,12 @@ impl Palette {
 
 static CURRENT: AtomicU8 = AtomicU8::new(1);
 
-/// Устанавливает текущую тему.
+/// Sets the current theme.
 pub fn set_theme(theme: Theme) {
     CURRENT.store(if theme.is_dark() { 1 } else { 0 }, Ordering::Relaxed);
 }
 
-/// Текущая тема.
+/// Current theme.
 pub fn theme() -> Theme {
     if CURRENT.load(Ordering::Relaxed) == 1 {
         Theme::Dark
@@ -145,7 +145,7 @@ pub fn theme() -> Theme {
     }
 }
 
-/// Палитра текущей темы.
+/// Palette of the current theme.
 pub fn pal() -> Palette {
     match theme() {
         Theme::Dark => Palette::dark(),

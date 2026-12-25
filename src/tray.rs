@@ -1,13 +1,13 @@
-//! Системный трей OverHUD: иконка, контекстное меню и быстрые действия.
+//! OverHUD system tray: icon, context menu, and quick actions.
 //!
-//! Иконка живёт в отдельном потоке со своим скрытым окном и циклом сообщений.
-//! Меню показывает имя активного прицела, состояние оверлея и режима
-//! прицеливания, позволяет открыть окно настроек (сразу к горячим клавишам)
-//! или выйти из приложения. Быстрые действия меняют общее состояние оверлея
-//! и сразу отправляют его в поток оверлея — даже если окно настроек скрыто.
+//! The icon lives in a dedicated thread with its own hidden window and message loop.
+//! The menu shows the active crosshair name and overlay state and allows opening
+//! the settings window (straight to hotkeys) or exiting the app. Quick actions
+//! change the shared overlay state and send it straight to the overlay thread —
+//! even when the settings window is hidden.
 //!
-//! Первый запуск показывает окно настроек, а все последующие запуски
-//! стартуют сразу в трее (см. `AppConfig::first_run_complete`).
+//! The first launch shows the settings window; all subsequent launches
+//! start directly in the tray (see `AppConfig::first_run_complete`).
 
 use crate::crosshair::Crosshair;
 use crate::overlay::{self, OverlaySettings};
@@ -44,16 +44,16 @@ const TRAY_CLASS: &str = "OverHUDTrayWindowClass";
 const TRAY_TITLE: &str = "OverHUD Tray";
 const TRAY_ICON_ID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 40;
-/// Внутреннее сообщение трея: обновить всплывающую подсказку.
+/// Internal tray message: refresh the tooltip.
 const WM_TRAY_REFRESH: u32 = WM_APP + 41;
-/// Имя мьютекса единственного экземпляра (в пользовательском сеансе).
+/// Name of the single-instance mutex (within the user session).
 const SINGLE_INSTANCE_NAME: &str = "Local\\OverHUD.SingleInstance";
-/// Зарегистрированное сообщение: «показать главное окно» (для второго запуска).
+/// Registered message: "show the main window" (for a second launch).
 const SHOW_MESSAGE_NAME: &str = "OverHUD.ShowMainWindow";
 const TASKBAR_CREATED_NAME: &str = "TaskbarCreated";
 const ICON_BYTES: &[u8] = include_bytes!("../assets/logo.ico");
 
-// Идентификаторы пунктов меню.
+// Menu item identifiers.
 const CMD_OPEN: u32 = 1;
 const CMD_HOTKEYS: u32 = 2;
 const CMD_TOGGLE: u32 = 3;
@@ -64,7 +64,7 @@ const REQ_SHOW: u8 = 1;
 const REQ_HOTKEYS: u8 = 2;
 const REQ_EXIT: u8 = 4;
 
-/// Запрос от трея к окну настроек. Несколько запросов объединяются битами.
+/// Request from the tray to the settings window. Multiple requests are OR-ed as bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrayRequest {
     pub show_window: bool,
@@ -72,14 +72,14 @@ pub struct TrayRequest {
     pub exit: bool,
 }
 
-/// Тексты и имена для меню трея. Обновляется из UI при каждом изменении
-/// (язык, горячие клавиши, библиотека), поэтому трей говорит на языке
-/// приложения. Динамические состояния (видимость, активный пресет)
-/// трей читает из общего состояния оверлея прямо перед показом меню.
+/// Texts and names for the tray menu. Updated from the UI on every change
+/// (language, hotkeys, library), so the tray speaks the app's language.
+/// Dynamic states (visibility, active preset) are read by the tray
+/// from the shared overlay state right before the menu is shown.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct TraySnapshot {
     pub tooltip: String,
-    /// Шаблон вида `Current crosshair: {}`.
+    /// Template like `Current crosshair: {}`.
     pub current_prefix: String,
     pub custom_name: String,
     pub default_name: String,
@@ -118,9 +118,9 @@ impl TrayInner {
         if let Some(ctx) = ctx {
             ctx.request_repaint();
         }
-        // Скрытое окно eframe/winit не получает `RedrawRequested` от
-        // `request_repaint()` (Windows не шлёт WM_PAINT невидимым окнам),
-        // поэтому будим цикл событий явным `WM_PAINT`.
+        // A hidden eframe/winit window does not receive `RedrawRequested` from
+        // `request_repaint()` (Windows does not send WM_PAINT to invisible windows),
+        // so we wake the event loop with an explicit `WM_PAINT`.
         let hwnd = self.main_hwnd.load(Ordering::Acquire);
         if hwnd != 0 {
             unsafe {
@@ -135,14 +135,14 @@ impl TrayInner {
     }
 }
 
-/// Потокобезопасный контроллер трея. Клонируется в окно настроек.
+/// Thread-safe tray controller. Cloned into the settings window.
 #[derive(Clone)]
 pub struct Tray {
     inner: Arc<TrayInner>,
 }
 
 impl Tray {
-    /// Контроллер без потока — используется в модульных тестах.
+    /// Controller without a thread — used in unit tests.
     #[cfg(test)]
     pub fn detached() -> Self {
         Self {
@@ -150,7 +150,7 @@ impl Tray {
         }
     }
 
-    /// Запоминает HWND главного окна и будит отложенный запрос выхода.
+    /// Stores the main window HWND and wakes a pending exit request.
     pub fn set_main_window(&self, hwnd: isize) {
         self.inner.main_hwnd.store(hwnd, Ordering::Release);
         if hwnd != 0 && self.inner.requests.load(Ordering::Acquire) & REQ_EXIT != 0 {
@@ -158,7 +158,7 @@ impl Tray {
         }
     }
 
-    /// Даёт трею egui-контекст, чтобы будить скрытое окно настроек.
+    /// Gives the tray the egui context so it can wake the hidden settings window.
     pub fn set_context(&self, ctx: eframe::egui::Context) {
         match self.inner.ctx.lock() {
             Ok(mut guard) => *guard = Some(ctx),
@@ -166,8 +166,8 @@ impl Tray {
         }
     }
 
-    /// Публикует свежие подписи меню (если они изменились) и обновляет
-    /// подсказку иконки.
+    /// Publishes fresh menu labels (if they changed) and updates
+    /// the icon tooltip.
     pub fn set_snapshot(&self, snapshot: TraySnapshot) {
         let mut guard = self.inner.lock_snapshot();
         if *guard != snapshot {
@@ -177,7 +177,7 @@ impl Tray {
         }
     }
 
-    /// Просит поток трея перечитать активный прицел и обновить подсказку.
+    /// Asks the tray thread to re-read the active crosshair and update the tooltip.
     pub fn refresh_tooltip(&self) {
         let hwnd = self.inner.tray_hwnd.load(Ordering::Acquire);
         if hwnd != 0 {
@@ -192,7 +192,7 @@ impl Tray {
         }
     }
 
-    /// Забирает накопленные запросы к окну настроек.
+    /// Takes the accumulated requests for the settings window.
     pub fn take_request(&self) -> Option<TrayRequest> {
         let bits = self.inner.requests.swap(0, Ordering::AcqRel);
         if bits == 0 {
@@ -205,7 +205,7 @@ impl Tray {
         })
     }
 
-    /// Посылает главному окну `WM_CLOSE` (штатное закрытие eframe с сохранением).
+    /// Sends `WM_CLOSE` to the main window (regular eframe close with saving).
     pub fn close_main_window(&self) {
         let hwnd = self.inner.main_hwnd.load(Ordering::Acquire);
         if hwnd != 0 {
@@ -217,7 +217,7 @@ impl Tray {
     }
 }
 
-/// Дескриптор потока трея: при удалении снимает иконку и завершает поток.
+/// Tray thread handle: removes the icon and terminates the thread on drop.
 pub struct TrayHandle {
     tray: Tray,
     thread: Option<JoinHandle<()>>,
@@ -233,7 +233,7 @@ impl TrayHandle {
 impl Drop for TrayHandle {
     fn drop(&mut self) {
         unsafe {
-            // Будим поток, если он ждёт в GetMessage, и завершаем его цикл.
+            // Wake the thread if it is waiting in GetMessage, and terminate its loop.
             let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
                 self.thread_id,
                 WM_QUIT,
@@ -254,10 +254,10 @@ impl Drop for TrayHandle {
 }
 
 // ---------------------------------------------------------------------------
-// Единственный экземпляр приложения
+// Single instance of the application
 // ---------------------------------------------------------------------------
 
-/// Владелец именованного мьютекса; освобождается при выходе из приложения.
+/// Owner of the named mutex; released when the app exits.
 pub struct SingleInstanceGuard(HANDLE);
 
 impl Drop for SingleInstanceGuard {
@@ -268,13 +268,13 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
-/// Запускает единственный экземпляр OverHUD.
+/// Starts the single instance of OverHUD.
 ///
-/// * `Ok(Some(guard))` — этот процесс первый, можно работать;
-/// * `Ok(None)` — приложение уже запущено: его окно (в том числе скрытое в
-///   трее) разбужено, а новый процесс должен сразу завершиться;
-/// * `Err(_)` — мьютекс недоступен (крайне редко); работаем без защиты от
-///   второго экземпляра.
+/// * `Ok(Some(guard))` — this process is the first one and may run;
+/// * `Ok(None)` — the app is already running: its window (including a hidden
+///   one in the tray) has been woken, and the new process should exit immediately;
+/// * `Err(_)` — the mutex is unavailable (extremely rare); run without
+///   second-instance protection.
 pub fn acquire_single_instance() -> Result<Option<SingleInstanceGuard>> {
     let name = wide(SINGLE_INSTANCE_NAME);
     let mutex = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
@@ -287,9 +287,9 @@ pub fn acquire_single_instance() -> Result<Option<SingleInstanceGuard>> {
         let _ = CloseHandle(mutex);
     }
 
-    // Просим уже работающий экземпляр показать окно. Он ждёт это сообщение
-    // на скрытом окне трея; даём ему немного времени на старт, если второй
-    // экземпляр запустили почти одновременно с первым.
+    // Ask the already running instance to show its window. It waits for this message
+    // on the hidden tray window; give it a little time to start if the second
+    // instance was launched almost simultaneously with the first.
     let message = unsafe { RegisterWindowMessageW(PCWSTR(wide(SHOW_MESSAGE_NAME).as_ptr())) };
     let class = wide(TRAY_CLASS);
     let mut target = None;
@@ -308,7 +308,7 @@ pub fn acquire_single_instance() -> Result<Option<SingleInstanceGuard>> {
             let _ = PostMessageW(hwnd, message, WPARAM(0), LPARAM(0));
         }
     } else if message != 0 {
-        // Запасной вариант: широковещательное зарегистрированное сообщение.
+        // Fallback: a broadcast registered message.
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                 windows::Win32::UI::WindowsAndMessaging::HWND_BROADCAST,
@@ -322,7 +322,7 @@ pub fn acquire_single_instance() -> Result<Option<SingleInstanceGuard>> {
 }
 
 // ---------------------------------------------------------------------------
-// Чистая логика (покрыта тестами)
+// Pure logic (covered by tests)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,7 +331,7 @@ enum QuickAction {
     CyclePreset,
 }
 
-/// Имя текущего прицела для меню трея.
+/// Active crosshair name for the tray menu.
 fn active_crosshair_name(settings: &OverlaySettings, snapshot: &TraySnapshot) -> String {
     if let Some(index) = settings.active_preset {
         if let Some(name) = snapshot.preset_names.get(index) {
@@ -349,7 +349,7 @@ fn active_crosshair_name(settings: &OverlaySettings, snapshot: &TraySnapshot) ->
     }
 }
 
-/// Строка «Текущий прицел: …» для заголовка меню.
+/// The "Current crosshair: …" string for the menu header.
 fn current_label(settings: &OverlaySettings, snapshot: &TraySnapshot) -> String {
     let name = active_crosshair_name(settings, snapshot);
     if snapshot.current_prefix.contains("{}") {
@@ -361,8 +361,8 @@ fn current_label(settings: &OverlaySettings, snapshot: &TraySnapshot) -> String 
     }
 }
 
-/// Применяет быстрое действие трея к общему состоянию и отправляет его
-/// в поток оверлея. Возвращает `true`, если состояние изменилось.
+/// Applies a tray quick action to the shared state and sends it
+/// to the overlay thread. Returns `true` if the state changed.
 fn apply_quick_action(
     shared: &Arc<Mutex<OverlaySettings>>,
     tx: &Sender<OverlaySettings>,
@@ -399,7 +399,7 @@ fn apply_quick_action(
 }
 
 // ---------------------------------------------------------------------------
-// Иконка из ICO-файла
+// Icon from the ICO file
 // ---------------------------------------------------------------------------
 
 struct IcoEntry {
@@ -409,7 +409,7 @@ struct IcoEntry {
     offset: usize,
 }
 
-/// Разбирает заголовок ICO и возвращает записи с корректными границами.
+/// Parses the ICO header and returns entries with valid bounds.
 fn parse_ico(bytes: &[u8]) -> Result<Vec<IcoEntry>> {
     if bytes.len() < 6 {
         bail!("ICO too short");
@@ -443,8 +443,8 @@ fn parse_ico(bytes: &[u8]) -> Result<Vec<IcoEntry>> {
         if size == 0 || offset.checked_add(size).map_or(true, |end| end > bytes.len()) {
             continue;
         }
-        // Для трея подходят PNG-иконки (Windows Vista+); DIB тоже поддерживается
-        // CreateIconFromResourceEx, поэтому просто берём запись.
+        // Tray icons can be PNG (Windows Vista+); DIB is also supported by
+        // CreateIconFromResourceEx, so just take the entry.
         entries.push(IcoEntry {
             width,
             height,
@@ -458,8 +458,8 @@ fn parse_ico(bytes: &[u8]) -> Result<Vec<IcoEntry>> {
     Ok(entries)
 }
 
-/// Создаёт HICON из встроенного `assets/logo.ico`, выбирая размер, ближайший
-/// к системной иконке трея (16 px при 100 % масштабе, 24/32 при HiDPI).
+/// Creates an HICON from the embedded `assets/logo.ico`, picking the size closest
+/// to the system tray icon (16 px at 100 % scale, 24/32 at HiDPI).
 fn icon_from_ico(bytes: &[u8], preferred: i32) -> Result<HICON> {
     let entries = parse_ico(bytes)?;
     let target = preferred.max(16) as i64;
@@ -495,7 +495,7 @@ fn icon_from_ico(bytes: &[u8], preferred: i32) -> Result<HICON> {
 }
 
 // ---------------------------------------------------------------------------
-// Поток трея
+// Tray thread
 // ---------------------------------------------------------------------------
 
 struct TrayThread {
@@ -575,8 +575,8 @@ impl TrayThread {
         };
     }
 
-    /// Показывает главное окно и ставит запрос, чтобы UI применил команды
-    /// viewport (Visible/Focus) и при необходимости открыл нужную вкладку.
+    /// Shows the main window and sets a request so the UI applies the viewport
+    /// commands (Visible/Focus) and opens the needed tab if required.
     fn request_show(&self, open_hotkeys: bool) {
         let flag = if open_hotkeys { REQ_HOTKEYS } else { REQ_SHOW };
         self.outer.requests.fetch_or(flag, Ordering::AcqRel);
@@ -683,8 +683,8 @@ impl TrayThread {
             let _ = DestroyMenu(menu);
         }
 
-        // MENU_ITEM_FLAGS и id в AppendMenuW — беззнаковые; BOOL.0 содержит
-        // выбранный идентификатор (0 — отмена).
+        // MENU_ITEM_FLAGS and id in AppendMenuW are unsigned; BOOL.0 holds
+        // the selected identifier (0 — cancel).
         let chosen = command.0 as u32;
         match chosen {
             CMD_OPEN => self.request_show(false),
@@ -730,7 +730,7 @@ unsafe extern "system" fn tray_window_proc(
         }
         match msg {
             WM_TRAY => {
-                // Классический режим (без NIM_SETVERSION): lParam — сообщение мыши.
+                // Classic mode (without NIM_SETVERSION): lParam is the mouse message.
                 match lparam.0 as u32 {
                     WM_RBUTTONUP | WM_CONTEXTMENU => thread.show_menu(),
                     WM_LBUTTONDBLCLK => thread.request_show(false),
@@ -846,7 +846,7 @@ fn run_tray(
             }
         }
 
-        // Снимаем иконку и ресурсы до выхода потока.
+        // Remove the icon and resources before the thread exits.
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         if thread.icon_added.load(Ordering::Acquire) {
             let data = thread.notify_data("");
@@ -861,7 +861,7 @@ fn run_tray(
     Ok(())
 }
 
-/// Запускает поток трея и ждёт готовности скрытого окна.
+/// Starts the tray thread and waits until the hidden window is ready.
 pub fn spawn(
     shared: Arc<Mutex<OverlaySettings>>,
     tx: Sender<OverlaySettings>,

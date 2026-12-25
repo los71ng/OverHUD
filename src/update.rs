@@ -1,31 +1,31 @@
-//! Проверка обновлений OverHUD.
+//! Update checking for OverHUD.
 //!
-//! Запрос идёт через WinHTTP (системная библиотека Windows, без сторонних
-//! зависимостей): читается последний релиз с GitHub API, его версия
-//! сравнивается с версией текущего исполняемого файла. Любая сетевая
-//! ошибка (нет интернета, таймаут, неожиданный ответ) возвращается как
-//! обычная ошибка — приложение показывает её в настройках и продолжает
-//! работать.
+//! The request goes through WinHTTP (a system Windows library, no third-party
+//! dependencies): the latest release is read from the GitHub API, its version
+//! is compared with the version of the current executable. Any network
+//! error (no internet, timeout, unexpected response) is returned as a
+//! regular error — the app shows it in settings and keeps
+//! working.
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
-/// Версия этого исполняемого файла.
+/// Version of this executable.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// API последнего релиза GitHub. Замените репозиторий, если релизы
-/// публикуются в другом месте.
+/// GitHub API endpoint for the latest release. Change the repository if
+/// releases are published elsewhere.
 pub const RELEASE_API_URL: &str = "https://api.github.com/repos/los71ng/OverHUD/releases/latest";
 
-/// Страница релизов — открывается, если доступна новая версия.
+/// Releases page — opened when a newer version is available.
 pub const RELEASES_PAGE_URL: &str = "https://github.com/los71ng/OverHUD/releases";
 
-/// Результат успешной проверки.
+/// Result of a successful check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateInfo {
-    /// Версия последнего релиза без ведущей `v` (например, `1.2.0`).
+    /// Latest release version without the leading `v` (for example, `1.2.0`).
     pub version: String,
-    /// Ссылка на страницу релиза.
+    /// Release page URL.
     pub url: String,
 }
 
@@ -35,17 +35,17 @@ struct ReleaseInfo {
     html_url: Option<String>,
 }
 
-/// Проверяет, есть ли обновление.
+/// Checks whether an update is available.
 ///
-/// * `Ok(Some(info))` — доступна более новая версия;
-/// * `Ok(None)` — установлена последняя версия;
-/// * `Err(error)` — проверить не удалось (нет сети и т. п.).
+/// * `Ok(Some(info))` — a newer version is available;
+/// * `Ok(None)` — the latest version is installed;
+/// * `Err(error)` — the check failed (no network, etc.).
 pub fn check_for_update() -> Result<Option<UpdateInfo>> {
     let body = http_get(RELEASE_API_URL).context("HTTP request failed")?;
     parse_release_response(&body, CURRENT_VERSION)
 }
 
-/// Разбирает ответ GitHub API и сравнивает версии.
+/// Parses the GitHub API response and compares versions.
 fn parse_release_response(body: &str, current: &str) -> Result<Option<UpdateInfo>> {
     let release: ReleaseInfo = serde_json::from_str(body).context("invalid release response")?;
     let tag = release
@@ -65,7 +65,7 @@ fn parse_release_response(body: &str, current: &str) -> Result<Option<UpdateInfo
     }
 }
 
-/// Убирает ведущую `v`/`V` и пробелы из тега версии.
+/// Strips the leading `v`/`V` and whitespace from a version tag.
 pub fn normalize_version(tag: &str) -> String {
     tag.trim()
         .trim_start_matches(['v', 'V'])
@@ -73,8 +73,8 @@ pub fn normalize_version(tag: &str) -> String {
         .to_owned()
 }
 
-/// Сравнивает две версии вида `1.2.3` (суффиксы вроде `-beta` отбрасываются).
-/// Возвращает `true`, если `candidate` новее `current`.
+/// Compares two versions in the `1.2.3` format (suffixes like `-beta` are dropped).
+/// Returns `true` if `candidate` is newer than `current`.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     fn parts(version: &str) -> Vec<u64> {
         version
@@ -98,7 +98,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     false
 }
 
-/// Открывает ссылку в браузере по умолчанию.
+/// Opens a URL in the default browser.
 pub fn open_url(url: &str) -> Result<()> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         bail!("unsupported URL");
@@ -122,7 +122,7 @@ pub fn open_url(url: &str) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// HTTP через WinHTTP
+    // HTTP via WinHTTP
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
@@ -142,7 +142,7 @@ fn http_get(url: &str) -> Result<String> {
     let host_w = wide(&host);
     let path_w = wide(&path);
 
-    // RAII-обёртка WinHTTP-дескриптора.
+    // RAII wrapper for a WinHTTP handle.
     struct Handle(*mut c_void);
     impl Drop for Handle {
         fn drop(&mut self) {
@@ -163,7 +163,7 @@ fn http_get(url: &str) -> Result<String> {
             0,
         );
         if session.is_null() {
-            // Старые версии Windows не знают AUTOMATIC_PROXY.
+            // Older Windows versions do not know AUTOMATIC_PROXY.
             session = WinHttpOpen(
                 PCWSTR(agent.as_ptr()),
                 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -257,7 +257,7 @@ fn http_get(_url: &str) -> Result<String> {
     bail!("update checks are not supported on this platform")
 }
 
-/// Разбирает `https://host/path` на хост, путь и признак TLS.
+/// Parses `https://host/path` into host, path, and a TLS flag.
 fn split_url(url: &str) -> Result<(String, String, bool)> {
     let (secure, rest) = if let Some(rest) = url.strip_prefix("https://") {
         (true, rest)
@@ -308,18 +308,18 @@ mod tests {
     fn release_response_parses_update_or_up_to_date() {
         let newer = r#"{"tag_name":"v9.9.9","html_url":"https://example.com/release"}"#;
         let info = parse_release_response(newer, "1.0.0")
-            .expect("разбор")
-            .expect("обновление");
+            .expect("parse")
+            .expect("update");
         assert_eq!(info.version, "9.9.9");
         assert_eq!(info.url, "https://example.com/release");
 
         let same = r#"{"tag_name":"v1.0.0","html_url":"https://example.com/release"}"#;
-        assert_eq!(parse_release_response(same, "1.0.0").expect("разбор"), None);
+        assert_eq!(parse_release_response(same, "1.0.0").expect("parse"), None);
 
         let no_url = r#"{"tag_name":"v2.0.0"}"#;
         let info = parse_release_response(no_url, "1.0.0")
-            .expect("разбор")
-            .expect("обновление");
+            .expect("parse")
+            .expect("update");
         assert_eq!(info.url, RELEASES_PAGE_URL);
 
         assert!(parse_release_response("not json", "1.0.0").is_err());

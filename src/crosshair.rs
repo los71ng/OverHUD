@@ -1,67 +1,67 @@
-//! Составная модель прицела и его отрисовка через tiny-skia.
+//! Composite crosshair model and rendering via tiny-skia.
 //!
-//! Прицел — это набор независимых слоёв (точка, крест / Т-образный крест,
-//! кольцо и нарисованный вручную пиксель-арт) плюс общие параметры:
-//! видимость, смещение, поворот, прозрачность, яркость, обводка и анимация
-//! (импульс при выстреле и сжатие при прицеливании).
+//! A crosshair is a set of independent layers (dot, cross / T-cross,
+//! ring, and hand-drawn pixel art) plus shared parameters:
+//! visibility, offset, rotation, opacity, brightness, outline, and animation
+//! parameters.
 //!
-//! # Анимация
+//! # Animation
 //!
-//! Анимация не хранит кадры: она задаётся параметрами [`AnimCfg`] внутри
-//! прицела, а [`AnimRuntime`] по прошедшему времени вычисляет [`AnimPose`]
-//! (дополнительный зазор, масштаб). Поза применяется к копии прицела
-//! методом [`Crosshair::posed`], поэтому и оверлей, и превью редактора
-//! рисуют оживлённый прицел одним и тем же рендерером.
+//! Animation does not store frames: it is defined by [`AnimCfg`] parameters inside
+//! the crosshair, and [`AnimRuntime`] computes [`AnimPose`] from elapsed time
+//! (extra gap, scale). The pose is applied to a copy of the crosshair
+//! via [`Crosshair::posed`], so both the overlay and the editor preview
+//! draw the animated crosshair with the same renderer.
 //!
-//! # Единицы измерения
+//! # Units of measurement
 //!
-//! Все размеры хранятся в **условных единицах** (у.е.), а не в пикселях.
-//! Одна единица равна одному пикселю на экране высотой 1080 px, а на других
-//! разрешениях масштабируется пропорционально высоте экрана
-//! ([`Crosshair::unit_scale_for_height`]). Поэтому прицел выглядит одинаково
-//! на 1280×720, 1366×768, 1920×1080, 2560×1440, 3840×2160 и на кастомных
-//! разрешениях.
+//! All sizes are stored in **arbitrary units** (u), not pixels.
+//! One unit equals one pixel on a 1080 px tall screen, and at other
+//! resolutions it scales proportionally to screen height
+//! ([`Crosshair::unit_scale_for_height`]). Therefore the crosshair looks the same
+//! on 1280×720, 1366×768, 1920×1080, 2560×1440, 3840×2160, and custom
+//! resolutions.
 //!
-//! # Качество
+//! # Quality
 //!
-//! Отрисовка идёт с суперсэмплингом: небольшой участок вокруг прицела
-//! рисуется в увеличенном буфере (до 3×3 выборок на пиксель) и затем
-//! усредняется в целевой pixmap. Это даёт гладкие лучи и точное положение
-//! центра даже на дробных масштабах (например, 1366×768 → 0.711 у.е./px).
+//! Rendering uses supersampling: a small region around the crosshair is
+//! drawn into an enlarged buffer (up to 3×3 samples per pixel) and then
+//! averaged into the target pixmap. This yields smooth arms and an exact center
+//! even at fractional scales (for example, 1366×768 → 0.711 u/px).
 
 use serde::{Deserialize, Serialize};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
-/// Высота экрана, для которой 1 условная единица равна 1 физическому пикселю.
+/// Screen height at which 1 arbitrary unit equals 1 physical pixel.
 pub const REFERENCE_HEIGHT: f32 = 1080.0;
-/// Минимальная яркость в редакторе (в процентах).
+/// Minimum brightness in the editor (in percent).
 pub const BRIGHTNESS_MIN: f32 = 50.0;
-/// Максимальная яркость (в процентах).
+/// Maximum brightness (in percent).
 pub const BRIGHTNESS_MAX: f32 = 300.0;
-/// Яркость по умолчанию: 100 % — цвет отображается как выбран.
+/// Default brightness: 100 % — the color is shown as selected.
 pub const DEFAULT_BRIGHTNESS: f32 = 100.0;
-/// Размер сетки пиксель-арта по каждой оси.
+/// Pixel-art grid size per axis.
 pub const ART_SIZE: usize = 32;
-/// Максимальная сторона окна оверлея в физических пикселях.
+/// Maximum overlay window side in physical pixels.
 pub const MAX_OVERLAY_SIDE: i32 = 2048;
-/// Максимальное количество пикселей во временном буфере суперсэмплинга.
-/// Ограничивает память и время отрисовки на больших прицелах и 4K/8K.
+/// Maximum number of pixels in the temporary supersampling buffer.
+/// Limits memory and render time for large crosshairs and 4K/8K.
 const MAX_SUPERSAMPLE_PIXELS: u32 = 1_400_000;
 
-/// Цвет по умолчанию — красный, полностью непрозрачный.
+/// Default color — red, fully opaque.
 const RED: [u8; 4] = [255, 0, 0, 255];
 
 // ---------------------------------------------------------------------------
-// Настройки слоёв
+// Layer settings
 // ---------------------------------------------------------------------------
 
-/// Настройки слоя «точка».
+/// Settings for the "dot" layer.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DotCfg {
-    /// Радиус точки в условных единицах.
+    /// Dot radius in arbitrary units.
     #[serde(default = "default_dot_radius")]
     pub radius: f32,
-    /// RGBA-цвет (альфа умножается на глобальную `opacity`).
+    /// RGBA color (alpha is multiplied by the global `opacity`).
     #[serde(default = "default_red")]
     pub color: [u8; 4],
 }
@@ -87,31 +87,31 @@ impl Default for DotCfg {
     }
 }
 
-/// Форма слоя «крест»: классический крест или Т-образный.
+/// "Cross" layer shape: a classic cross or a T-cross.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum CrossShape {
-    /// Четыре независимых луча (какие включены — те и рисуются).
+    /// Four independent arms (whichever are enabled are drawn).
     #[default]
     Cross,
-    /// Т-образный прицел: сплошная горизонтальная перекладина через центр
-    /// и верхний луч, который упирается в неё. Нижний луч не рисуется.
+    /// T-cross: a continuous horizontal bar through the center
+    /// and an upper arm that meets it. The bottom arm is not drawn.
     T,
 }
 
-/// Настройки слоя «крест».
+/// Settings for the "cross" layer.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CrossCfg {
-    /// Крест или Т-образная форма.
+    /// Cross or T-cross shape.
     #[serde(default)]
     pub shape: CrossShape,
-    /// Общая толщина всех лучей в условных единицах.
+    /// Common thickness of all arms in arbitrary units.
     #[serde(default = "default_cross_thickness")]
     pub thickness: f32,
-    /// Отступ от центра до начала каждого луча в условных единицах.
+    /// Gap from the center to the start of each arm in arbitrary units.
     #[serde(default = "default_cross_gap")]
     pub gap: f32,
-    /// Какие лучи рисовать.
+    /// Which arms to draw.
     #[serde(default = "default_true")]
     pub top: bool,
     #[serde(default = "default_true")]
@@ -120,7 +120,7 @@ pub struct CrossCfg {
     pub left: bool,
     #[serde(default = "default_true")]
     pub right: bool,
-    /// Длина каждого луча по отдельности.
+    /// Individual length of each arm.
     #[serde(default = "default_cross_len")]
     pub len_top: f32,
     #[serde(default = "default_cross_len")]
@@ -129,10 +129,10 @@ pub struct CrossCfg {
     pub len_left: f32,
     #[serde(default = "default_cross_len")]
     pub len_right: f32,
-    /// RGBA-цвет.
+    /// RGBA color.
     #[serde(default = "default_red")]
     pub color: [u8; 4],
-    /// Скруглять внешние концы лучей.
+    /// Round the outer ends of the arms.
     #[serde(default)]
     pub round_caps: bool,
 }
@@ -174,12 +174,12 @@ impl Default for CrossCfg {
 }
 
 impl CrossCfg {
-    /// Длина ножки Т-образного прицела.
+    /// Length of the T-cross stem.
     ///
-    /// Для новых пресетов ножка задаётся нижним лучом (`bottom` +
-    /// `len_bottom`). Старые пресеты хранили её как верхний луч, поэтому
-    /// при выключенном нижнем используется `len_top` — так исправляется
-    /// перевёрнутая «Т» без миграции пользовательских файлов.
+    /// For new presets, the stem is defined by the bottom arm (`bottom` +
+    /// `len_bottom`). Old presets stored it as the top arm, so when
+    /// the bottom arm is disabled, `len_top` is used — this fixes the
+    /// upside-down "T" without migrating user files.
     fn t_stem_len(&self) -> f32 {
         let raw = if self.bottom && sane(self.len_bottom) > 0.0 {
             sane(self.len_bottom)
@@ -190,23 +190,23 @@ impl CrossCfg {
         } else {
             0.0
         };
-        // Старые пресеты хранили совсем короткую ножку (3 у.е.). Не даём
-        // «Т» превратиться в точку: ножка почти равна половине перекладины.
+        // Old presets stored a very short stem (3 u). Do not let
+        // the "T" turn into a dot: the stem is almost half the bar length.
         let bar = sane(self.len_left).max(sane(self.len_right));
         raw.max(bar * 0.85)
     }
 }
 
-/// Настройки слоя «кольцо».
+/// Settings for the "ring" layer.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RingCfg {
-    /// Радиус окружности в условных единицах.
+    /// Circle radius in arbitrary units.
     #[serde(default = "default_ring_radius")]
     pub radius: f32,
-    /// Толщина линии в условных единицах.
+    /// Line thickness in arbitrary units.
     #[serde(default = "default_cross_thickness")]
     pub thickness: f32,
-    /// RGBA-цвет.
+    /// RGBA color.
     #[serde(default = "default_red")]
     pub color: [u8; 4],
 }
@@ -226,7 +226,7 @@ impl Default for RingCfg {
 }
 
 // ---------------------------------------------------------------------------
-// Анимация
+// Animation
 // ---------------------------------------------------------------------------
 
 fn default_shot_gap() -> f32 {
@@ -237,16 +237,16 @@ fn default_shot_ms() -> f32 {
     140.0
 }
 
-/// Параметры анимации прицела (хранятся вместе с прицелом).
+/// Crosshair animation parameters (stored together with the crosshair).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnimCfg {
-    /// Импульс при выстреле (нажатии ЛКМ/ПКМ): лучи на миг разлетаются.
+    /// Pulse on shot (LMB/RMB press): arms briefly move apart.
     #[serde(default = "default_true")]
     pub on_shot: bool,
-    /// Насколько раздвинуть лучи в пике импульса, в условных единицах.
+    /// How far to push the arms apart at the peak of the pulse, in arbitrary units.
     #[serde(default = "default_shot_gap")]
     pub shot_gap: f32,
-    /// Длительность импульса в миллисекундах.
+    /// Pulse duration in milliseconds.
     #[serde(default = "default_shot_ms")]
     pub shot_ms: f32,
 }
@@ -262,7 +262,7 @@ impl Default for AnimCfg {
 }
 
 impl AnimCfg {
-    /// Приводит параметры к безопасным диапазонам.
+    /// Normalizes parameters to safe ranges.
     pub fn sanitized(mut self) -> Self {
         self.shot_gap = finite(self.shot_gap).clamp(0.0, 200.0);
         self.shot_ms = if self.shot_ms.is_finite() {
@@ -274,21 +274,21 @@ impl AnimCfg {
     }
 }
 
-/// Мгновенная «поза» прицела, которую даёт анимация.
+/// Instantaneous crosshair "pose" produced by the animation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AnimPose {
-    /// Добавка к зазору креста от центра (импульс выстрела).
+    /// Extra gap added to the crosshair center gap (shot pulse).
     pub gap_extra: f32,
-    /// Общий масштаб всех размеров прицела.
+    /// Overall scale of all crosshair sizes.
     pub scale: f32,
-    /// Дополнительный поворот в градусах.
+    /// Extra rotation in degrees.
     pub rot_extra: f32,
-    /// Множитель прозрачности 0..1.
+    /// Opacity multiplier 0..1.
     pub opacity_mul: f32,
 }
 
 impl AnimPose {
-    /// Состояние покоя: прицел как в настройках.
+    /// Rest state: crosshair as configured.
     pub const REST: AnimPose = AnimPose {
         gap_extra: 0.0,
         scale: 1.0,
@@ -296,7 +296,7 @@ impl AnimPose {
         opacity_mul: 1.0,
     };
 
-    /// Совпадает ли поза с состоянием покоя.
+    /// Whether the pose matches the rest state.
     pub fn is_rest(&self) -> bool {
         self.gap_extra.abs() < 1e-4
             && (self.scale - 1.0).abs() < 1e-4
@@ -305,8 +305,8 @@ impl AnimPose {
     }
 }
 
-/// Вычисляет позу по времени: `shot_age` — мс с последнего выстрела
-/// (`None`, если импульса нет).
+/// Computes the pose from time: `shot_age` is ms since the last shot
+/// (`None` when there is no pulse).
 pub fn compute_pose(cfg: &AnimCfg, shot_age: Option<f32>) -> AnimPose {
     let cfg = cfg.sanitized();
     let mut pose = AnimPose::REST;
@@ -315,7 +315,7 @@ pub fn compute_pose(cfg: &AnimCfg, shot_age: Option<f32>) -> AnimPose {
         if let Some(age) = shot_age {
             if age >= 0.0 && age < cfg.shot_ms {
                 let t = (age / cfg.shot_ms).clamp(0.0, 1.0);
-                // Быстрый «щелчок» наружу и плавное возвращение.
+                // Quick snap outward and smooth return.
                 let pulse = (1.0 - t) * (1.0 - t);
                 pose.gap_extra = cfg.shot_gap * pulse;
             }
@@ -325,12 +325,12 @@ pub fn compute_pose(cfg: &AnimCfg, shot_age: Option<f32>) -> AnimPose {
     pose
 }
 
-/// Runtime-состояние анимации для оверлея и превью редактора.
+/// Runtime animation state for the overlay and editor preview.
 ///
-/// Не сериализуется: при запуске прицел в покое.
+/// Not serialized: the crosshair starts at rest.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnimRuntime {
-    /// Сколько миллисекунд прошло с последнего выстрела (`None` — импульса нет).
+    /// Milliseconds elapsed since the last shot (`None` — no pulse).
     shot_age: Option<f32>,
 }
 
@@ -339,17 +339,17 @@ impl AnimRuntime {
         Self::default()
     }
 
-    /// Запускает импульс выстрела с начала.
+    /// Starts the shot pulse from the beginning.
     pub fn trigger_shot(&mut self) {
         self.shot_age = Some(0.0);
     }
 
-    /// Идёт ли сейчас анимация (нужен ли таймер/перерисовка).
+    /// Whether the animation is currently running (whether a timer/repaint is needed).
     pub fn is_animating(&self, cfg: &AnimCfg) -> bool {
         cfg.on_shot && self.shot_age.is_some()
     }
 
-    /// Продвигает анимацию на `dt_ms` миллисекунд и возвращает позу.
+    /// Advances the animation by `dt_ms` milliseconds and returns the pose.
     pub fn advance(&mut self, dt_ms: f32, cfg: &AnimCfg) -> AnimPose {
         let dt = if dt_ms.is_finite() {
             dt_ms.clamp(0.0, 250.0)
@@ -368,27 +368,27 @@ impl AnimRuntime {
         compute_pose(&cfg_sane, self.shot_age)
     }
 
-    /// Текущая поза без продвижения времени.
+    /// Current pose without advancing time.
     pub fn pose(&self, cfg: &AnimCfg) -> AnimPose {
         let cfg_sane = cfg.sanitized();
         compute_pose(&cfg_sane, self.shot_age)
     }
 }
 
-/// Пиксель-арт прицела: сетка 32×32, которую пользователь рисует мышью.
+/// Crosshair pixel art: a 32×32 grid drawn by the user with the mouse.
 ///
-/// Маска хранится как 32 строки по 32 бита (`rows[y]` — строка `y`, младший
-/// бит — пиксель `x = 0`). Структура остаётся `Copy`, чтобы `Crosshair`
-/// по-прежнему можно было копировать из общего состояния без клонирования.
+/// The mask is stored as 32 rows of 32 bits (`rows[y]` is row `y`, the least
+/// significant bit is pixel `x = 0`). The struct stays `Copy` so `Crosshair`
+/// can still be copied from shared state without cloning.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PixelArt {
-    /// 32 строки по 32 бита.
+    /// 32 rows of 32 bits.
     #[serde(default)]
     pub rows: [u32; 32],
-    /// Цвет закрашенных пикселей (RGBA).
+    /// Color of filled pixels (RGBA).
     #[serde(default = "default_white")]
     pub color: [u8; 4],
-    /// Размер одного пикселя рисунка в условных единицах.
+    /// Size of one art pixel in arbitrary units.
     #[serde(default = "default_art_pixel_size")]
     pub pixel_size: f32,
 }
@@ -408,7 +408,7 @@ impl Default for PixelArt {
 }
 
 impl PixelArt {
-    /// Включён ли пиксель с координатами `(x, y)`.
+    /// Whether the pixel at `(x, y)` is filled.
     pub fn get(&self, x: usize, y: usize) -> bool {
         if x >= ART_SIZE || y >= ART_SIZE {
             return false;
@@ -416,7 +416,7 @@ impl PixelArt {
         self.rows[y] & (1u32 << x) != 0
     }
 
-    /// Ставит или снимает пиксель, возвращая `true`, если состояние изменилось.
+    /// Sets or clears a pixel, returning `true` if the state changed.
     pub fn set(&mut self, x: usize, y: usize, on: bool) -> bool {
         if x >= ART_SIZE || y >= ART_SIZE {
             return false;
@@ -431,8 +431,8 @@ impl PixelArt {
         was_on != on
     }
 
-    /// Ставит или снимает пиксель вместе с тремя зеркальными отражениями
-    /// относительно центра сетки (симметрия по обеим осям).
+    /// Sets or clears a pixel together with its three mirrored reflections
+    /// around the grid center (symmetry on both axes).
     pub fn set_symmetric(&mut self, x: usize, y: usize, on: bool) -> bool {
         if x >= ART_SIZE || y >= ART_SIZE {
             return false;
@@ -446,17 +446,17 @@ impl PixelArt {
         a || b || c || d
     }
 
-    /// Есть ли в маске хотя бы один закрашенный пиксель.
+    /// Whether the mask contains at least one filled pixel.
     pub fn is_empty(&self) -> bool {
         self.rows.iter().all(|row| *row == 0)
     }
 
-    /// Полностью очищает маску.
+    /// Clears the mask completely.
     pub fn clear(&mut self) {
         self.rows = [0u32; 32];
     }
 
-    /// Симметрично отражает нарисованное по вертикали и горизонтали.
+    /// Mirrors the drawing vertically and horizontally.
     pub fn symmetrize(&mut self) {
         let mut rows = self.rows;
         for row in rows.iter_mut() {
@@ -479,37 +479,37 @@ impl PixelArt {
 }
 
 // ---------------------------------------------------------------------------
-// Полная модель прицела
+// Complete crosshair model
 // ---------------------------------------------------------------------------
 
-/// Полное описание прицела. Сериализуется в `config.json` как есть.
+/// Full description of a crosshair. Serialized to `config.json` as is.
 ///
-/// `#[serde(default)]` на каждом поле нужен для обратной совместимости:
-/// старый `config.json` читается без ошибок, а недостающие новые поля
-/// получают значения по умолчанию.
+/// `#[serde(default)]` on every field is needed for backward compatibility:
+/// an old `config.json` is read without errors, and missing new fields
+/// receive default values.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Crosshair {
     #[serde(default = "default_visible")]
     pub visible: bool,
-    /// Сдвиг всего прицела от центра экрана в условных единицах.
+    /// Offset of the whole crosshair from the screen center in arbitrary units.
     #[serde(default)]
     pub offset: (f32, f32),
-    /// Поворот вокруг центра прицела в градусах.
+    /// Rotation around the crosshair center in degrees.
     #[serde(default)]
     pub rotation: f32,
-    /// Глобальная непрозрачность 0..255.
+    /// Global opacity 0..255.
     #[serde(default = "default_opacity")]
     pub opacity: u8,
-    /// Яркость цвета в процентах, 50..300 (100 — без изменений).
+    /// Color brightness in percent, 50..300 (100 — unchanged).
     #[serde(default = "default_brightness")]
     pub brightness: f32,
-    /// Рисовать ли контур вокруг линий.
+    /// Whether to draw an outline around lines.
     #[serde(default = "default_outline_enabled")]
     pub outline: bool,
-    /// Цвет контура RGBA.
+    /// Outline RGBA color.
     #[serde(default = "default_outline_color")]
     pub outline_color: [u8; 4],
-    /// Толщина контура в условных единицах, 0..10.
+    /// Outline thickness in arbitrary units, 0..10.
     #[serde(default = "default_outline_thickness")]
     pub outline_thickness: f32,
     #[serde(default)]
@@ -518,10 +518,10 @@ pub struct Crosshair {
     pub cross: Option<CrossCfg>,
     #[serde(default)]
     pub ring: Option<RingCfg>,
-    /// Нарисованный вручную пиксель-арт (растровый слой).
+    /// Hand-drawn pixel art (raster layer).
     #[serde(default)]
     pub art: Option<PixelArt>,
-    /// Анимация: импульс при выстреле и сжатие при прицеливании.
+    /// Animation: shot pulse.
     #[serde(default)]
     pub animation: AnimCfg,
 }
@@ -575,8 +575,8 @@ impl Default for Crosshair {
 }
 
 impl Crosshair {
-    /// Масштаб «условных единиц» в физические пиксели для экрана данной
-    /// высоты. 1080 px → 1.0; 1440 px → 1.333; 720 px → 0.667.
+    /// Scale of "arbitrary units" to physical pixels for a screen of the given
+    /// height. 1080 px → 1.0; 1440 px → 1.333; 720 px → 0.667.
     pub fn unit_scale_for_height(height_px: i32) -> f32 {
         if height_px <= 0 {
             return 1.0;
@@ -584,8 +584,8 @@ impl Crosshair {
         (height_px as f32 / REFERENCE_HEIGHT).clamp(0.25, 8.0)
     }
 
-    /// Приводит значения к безопасным диапазонам (защита от битых конфигов,
-    /// NaN и ручных правок JSON). Вызывается после загрузки и импорта.
+    /// Normalizes values to safe ranges (protection against broken configs,
+    /// NaN, and manual JSON edits). Called after loading and import.
     pub fn sanitized(mut self) -> Self {
         self.offset = (
             finite(self.offset.0).clamp(-1000.0, 1000.0),
@@ -624,15 +624,15 @@ impl Crosshair {
         self
     }
 
-    /// Возвращает копию прицела с применённой анимационной позой.
+    /// Returns a copy of the crosshair with the animation pose applied.
     ///
-    /// Импульс выстрела увеличивает зазор креста, масштаб умножает все
-    /// размеры слоёв, `rot_extra` добавляется к повороту, а `opacity_mul`
-    /// уменьшает прозрачность.
+    /// The shot pulse increases the crosshair gap, scale multiplies all
+    /// layer sizes, `rot_extra` is added to rotation, and `opacity_mul`
+    /// reduces opacity.
     ///
-    /// Анимируются только прицелы с видимым крестом или кольцом: точка,
-    /// пиксель-арт и смещение от импульса не двигаются, чтобы не мешать
-    /// прицеливанию.
+    /// Only crosshairs with a visible cross or ring are animated: dot,
+    /// pixel art, and offset do not move with the pulse, so it does not distract
+    /// the player.
     pub fn supports_animation(&self) -> bool {
         if let Some(cross) = &self.cross {
             if cross.thickness > 0.0 {
@@ -642,7 +642,7 @@ impl Crosshair {
         self.ring.is_some()
     }
 
-    /// уменьшает прозрачность.
+    /// Applies the pose: stronger gap, scaled layers, extra rotation, and reduced
     pub fn posed(&self, pose: AnimPose) -> Crosshair {
         if pose.is_rest() || !self.supports_animation() {
             return *self;
@@ -676,8 +676,8 @@ impl Crosshair {
         out
     }
 
-    /// Максимальный «размах» прицела с учётом анимации: по нему оверлей
-    /// выбирает размер окна, чтобы импульс выстрела не обрезался краем.
+    /// Maximum "span" of the crosshair including animation: the overlay uses it
+    /// to choose the window size so the shot pulse is not clipped at the edge.
     pub fn extent_units_with_animation(&self) -> f32 {
         if !self.supports_animation() {
             return self.extent_units();
@@ -692,8 +692,8 @@ impl Crosshair {
         self.posed(pose).extent_units()
     }
 
-    /// Максимальное расстояние от центра прицела до края любой фигуры
-    /// в условных единицах (с учётом толщины и обводки, без смещения).
+    /// Maximum distance from the crosshair center to the edge of any shape
+    /// in arbitrary units (including thickness and outline, excluding offset).
     pub fn extent_units(&self) -> f32 {
         let outline = if self.outline {
             sane(self.outline_thickness)
@@ -711,7 +711,7 @@ impl Crosshair {
                 let half = thickness / 2.0;
                 let gap = sane(cross.gap);
                 if cross.shape == CrossShape::T {
-                    // Т-образный: перекладина влево/вправо и ножка вниз.
+                    // T-cross: bar left/right and stem down.
                     max = max.max(cross.t_stem_len() + outline);
                     if cross.left {
                         max = max.max(gap + sane(cross.len_left) + outline);
@@ -734,7 +734,7 @@ impl Crosshair {
                     }
                 }
                 if cross.round_caps {
-                    // Кружок на конце луча может выступать вбок на half.
+                    // The round cap at the arm end may protrude sideways by half.
                     max = max.max(half + outline);
                 }
             }
@@ -754,9 +754,9 @@ impl Crosshair {
         max
     }
 
-    /// Рисует прицел по центру `pixmap` в масштабе 1 единица = 1 пиксель.
-    /// Удобно для тестов; оверлей и редактор используют
-    /// [`Crosshair::draw_at`] с реальным масштабом экрана.
+    /// Draws the crosshair at the center of `pixmap` at 1 unit = 1 pixel scale.
+    /// Convenient for tests; the overlay and editor use
+    /// [`Crosshair::draw_at`] with the real screen scale.
     #[cfg(test)]
     pub fn draw(&self, pixmap: &mut Pixmap) {
         self.draw_at(
@@ -767,12 +767,12 @@ impl Crosshair {
         );
     }
 
-    /// Рисует прицел с центром в `(center_x, center_y)` (координаты в
-    /// пикселях целевого `pixmap`) и масштабом `scale` пикселей на единицу.
+    /// Draws the crosshair centered at `(center_x, center_y)` (coordinates in
+    /// pixels of the target `pixmap`) with a scale of `scale` pixels per unit.
     ///
-    /// Смещение и поворот применяются вокруг `(center_x, center_y)`.
-    /// Отрисовка идёт через суперсэмплинг ограниченного участка вокруг
-    /// прицела, поэтому качество не зависит от размера всего изображения.
+    /// Offset and rotation are applied around `(center_x, center_y)`.
+    /// Rendering uses supersampling of a bounded region around the
+    /// crosshair, so quality does not depend on the total image size.
     pub fn draw_at(&self, target: &mut Pixmap, center_x: f32, center_y: f32, scale: f32) {
         if !scale.is_finite() || scale <= 0.0 {
             return;
@@ -784,7 +784,7 @@ impl Crosshair {
         let cx = center_x + finite(self.offset.0) * scale;
         let cy = center_y + finite(self.offset.1) * scale;
 
-        // Участок вокруг прицела, который нужно перерисовать.
+        // Region around the crosshair that needs to be redrawn.
         let reach = (self.extent_units() * scale + 3.0).ceil();
         if !reach.is_finite() || reach <= 0.0 {
             return;
@@ -799,8 +799,8 @@ impl Crosshair {
         let region_w = (bx1 - bx0) as u32;
         let region_h = (by1 - by0) as u32;
 
-        // Выбираем кратность суперсэмплинга так, чтобы временный буфер
-        // оставался небольшим (для крупных прицелов кратность снижается).
+        // Choose the supersampling factor so the temporary buffer
+        // stays small (the factor is reduced for large crosshairs).
         let mut ss: u32 = 3;
         while ss > 1 && region_w * region_h * ss * ss > MAX_SUPERSAMPLE_PIXELS {
             ss -= 1;
@@ -821,7 +821,7 @@ impl Crosshair {
         composite_downsampled(target, &sub, bx0, by0, region_w, region_h, ss);
     }
 
-    /// Рисует все слои в уже подготовленный буфер (без суперсэмплинга).
+    /// Draws all layers into a prepared buffer (without supersampling).
     fn draw_layers(&self, pixmap: &mut Pixmap, cx: f32, cy: f32, scale: f32) {
         let rotation = finite(self.rotation);
         let transform = if rotation == 0.0 {
@@ -842,8 +842,8 @@ impl Crosshair {
             None
         };
 
-        // Порядок слоёв: кольцо → крест → рисунок → точка.
-        // Точка всегда оказывается сверху.
+        // Layer order: ring → cross → art → dot.
+        // The dot is always on top.
         if let Some(ring) = &self.ring {
             draw_ring(pixmap, ring, opacity, brightness, outline, cx, cy, scale, transform);
         }
@@ -860,26 +860,26 @@ impl Crosshair {
 }
 
 // ---------------------------------------------------------------------------
-// Отрисовка слоёв
+// Layer rendering
 // ---------------------------------------------------------------------------
 
-/// Параметры контура вокруг линий.
+/// Parameters of the outline around lines.
 #[derive(Clone, Copy)]
 struct OutlineStyle {
     color: [u8; 4],
-    /// Толщина уже умножена на масштаб (в пикселях буфера).
+    /// Thickness is already multiplied by scale (in buffer pixels).
     width: f32,
 }
 
 impl OutlineStyle {
-    /// Кисть контура. Яркость к обводке не применяется: пользователь
-    /// выбирает её цвет напрямую, обычно это чёрный контур.
+    /// Outline brush. Brightness is not applied to the outline: the user
+    /// chooses its color directly; usually it is a black outline.
     fn paint(self, opacity: u8) -> Option<Paint<'static>> {
         paint_with(self.color, opacity, 100.0, true)
     }
 }
 
-/// Рисует залитую точку.
+/// Draws a filled dot.
 #[allow(clippy::too_many_arguments)]
 fn draw_dot(
     pixmap: &mut Pixmap,
@@ -908,24 +908,24 @@ fn draw_dot(
     fill_circle(pixmap, &paint, cx, cy, radius, transform);
 }
 
-/// Один луч: прямоугольник и (для скруглённых концов) кружок на внешнем конце.
+/// One arm: a rectangle and (for rounded caps) a circle at the outer end.
 #[derive(Clone, Copy)]
 struct Beam {
     x: f32,
     y: f32,
     width: f32,
     height: f32,
-    /// Круглый конец №1 (обычно внешний конец луча).
+    /// Round cap #1 (usually the outer end of the arm).
     cap: Option<(f32, f32)>,
-    /// Круглый конец №2: нужен перекладине Т-образного прицела.
+    /// Round cap #2: needed for the T-cross bar.
     cap2: Option<(f32, f32)>,
 }
 
-/// Рисует крест: каждый включённый луч — отдельный прямоугольник.
+/// Draws a cross: each enabled arm is a separate rectangle.
 ///
-/// Все размеры умножаются на `scale`. Лучи симметричны относительно `(cx, cy)`:
-/// верхний идёт от `cy - gap - len` до `cy - gap`, нижний — от `cy + gap`
-/// до `cy + gap + len`, левый и правый устроены так же по горизонтали.
+/// All sizes are multiplied by `scale`. Arms are symmetric about `(cx, cy)`:
+/// the top goes from `cy - gap - len` to `cy - gap`, the bottom from `cy + gap`
+/// to `cy + gap + len`; left and right are arranged the same way horizontally.
 #[allow(clippy::too_many_arguments)]
 fn draw_cross(
     pixmap: &mut Pixmap,
@@ -952,8 +952,8 @@ fn draw_cross(
     let mut beams: Vec<Beam> = Vec::with_capacity(4);
 
     if cross.shape == CrossShape::T {
-        // Горизонтальная перекладина проходит через центр: от левого края
-        // (cx - gap - len_left) до правого (cx + gap + len_right).
+        // Horizontal bar passes through the center: from the left edge
+        // (cx - gap - len_left) to the right edge (cx + gap + len_right).
         let left = if cross.left {
             sane(cross.len_left) * scale
         } else {
@@ -976,8 +976,8 @@ fn draw_cross(
                 cap2: (caps && right > 0.0).then_some((x1, cy)),
             });
         }
-        // Ножка «Т» идёт вниз от перекладины (а не вверх, как в
-        // перевёрнутом варианте), поэтому прицел читается как буква T.
+        // The "T" stem goes down from the bar (not up as in the
+        // upside-down variant), so the crosshair reads as the letter T.
         let stem = cross.t_stem_len() * scale;
         if stem > 0.0 {
             let bottom = cy + stem;
@@ -1050,8 +1050,8 @@ fn draw_cross(
     draw_beams(pixmap, &beams, &paint, outline, half, opacity, transform);
 }
 
-/// Рисует список балок: сначала все контуры, затем все основные фигуры.
-/// Так контур не перекрывает соседние лучи и не двоит полупрозрачность.
+/// Draws a list of beams: first all outlines, then all main shapes.
+/// This way the outline does not cover neighboring arms or double alpha.
 fn draw_beams(
     pixmap: &mut Pixmap,
     beams: &[Beam],
@@ -1098,7 +1098,7 @@ fn draw_beams(
     }
 }
 
-/// Рисует кольцо.
+/// Draws a ring.
 #[allow(clippy::too_many_arguments)]
 fn draw_ring(
     pixmap: &mut Pixmap,
@@ -1143,8 +1143,8 @@ fn draw_ring(
     pixmap.stroke_path(&path, &paint, &stroke, transform, None);
 }
 
-/// Рисует пиксель-арт: закрашенные пиксели объединяются в горизонтальные
-/// полосы, чтобы между соседними клетками не было швов.
+/// Draws pixel art: filled pixels are merged into horizontal
+/// strips so there are no seams between adjacent cells.
 #[allow(clippy::too_many_arguments)]
 fn draw_art(
     pixmap: &mut Pixmap,
@@ -1161,8 +1161,8 @@ fn draw_art(
     if pixel <= 0.0 || art.is_empty() {
         return;
     }
-    // Пиксель-арт рисуется без сглаживания на уровне буфера: сглаживание
-    // получается за счёт суперсэмплинга, а соседние клетки не дают швов.
+    // Pixel art is drawn without antialiasing at the buffer level: smoothing
+    // comes from supersampling, and adjacent cells produce no seams.
     let Some(paint) = paint_with(art.color, opacity, brightness, false) else {
         return;
     };
@@ -1214,21 +1214,21 @@ fn draw_art(
 }
 
 // ---------------------------------------------------------------------------
-// Примитивы
+// Primitives
 // ---------------------------------------------------------------------------
 
-/// Создаёт кисть с учётом глобальной прозрачности и яркости.
+/// Creates a brush taking global opacity and brightness into account.
 ///
-/// Альфа умножается на `opacity / 255` заранее, а не через `Paint::opacity`,
-/// чтобы не получить двойной учёт прозрачности. Яркость осветляет/затемняет
-/// каналы RGB (см. [`brighten_channel`]), 100 % — исходный цвет.
+/// Alpha is multiplied by `opacity / 255` in advance, not via `Paint::opacity`,
+/// to avoid double-counting opacity. Brightness lightens/darkens
+/// RGB channels (see [`brighten_channel`]); 100 % is the original color.
 fn paint_with(
     color: [u8; 4],
     opacity: u8,
     brightness: f32,
     anti_alias: bool,
 ) -> Option<Paint<'static>> {
-    // Округление к ближайшему целому при делении на 255.
+    // Rounded to the nearest integer when dividing by 255.
     let alpha = ((color[3] as u16 * opacity as u16 + 127) / 255) as u8;
     if alpha == 0 {
         return None;
@@ -1245,11 +1245,11 @@ fn paint_with(
     Some(paint)
 }
 
-/// Заливает прямоугольник, если он имеет положительные размеры.
+/// Fills a rectangle if it has positive dimensions.
 ///
-/// Заливаем именно путь, а не `Pixmap::fill_rect`: в tiny-skia 0.11 его
-/// AA-быстрый путь срабатывает на `debug_assert` для прямоугольника шириной
-/// 1 px, выровненного на полпикселя (типичный крест толщиной 1.0).
+/// We fill a path rather than use `Pixmap::fill_rect`: in tiny-skia 0.11 its
+/// AA fast path triggers a `debug_assert` for a rectangle 1 px wide
+/// aligned to a half-pixel (a typical crosshair with thickness 1.0).
 #[allow(clippy::too_many_arguments)]
 fn fill_rect(
     pixmap: &mut Pixmap,
@@ -1270,7 +1270,7 @@ fn fill_rect(
     }
 }
 
-/// Заливает круг.
+/// Fills a circle.
 fn fill_circle(
     pixmap: &mut Pixmap,
     paint: &Paint<'_>,
@@ -1289,8 +1289,8 @@ fn fill_circle(
     }
 }
 
-/// Усредняет суперсэмплированный буфер `sub` в область целевого `target`
-/// и накладывает результат по правилу source-over (данные предумножены).
+/// Averages the supersampled buffer `sub` into the target `target` region
+/// and composites the result using source-over (data is premultiplied).
 fn composite_downsampled(
     target: &mut Pixmap,
     sub: &Pixmap,
@@ -1376,7 +1376,7 @@ fn composite_downsampled(
     }
 }
 
-/// Любое конечное число (отрицательные допустимы — это смещения).
+/// Any finite number (negative values are allowed — they are offsets).
 fn finite(value: f32) -> f32 {
     if value.is_finite() {
         value
@@ -1385,15 +1385,15 @@ fn finite(value: f32) -> f32 {
     }
 }
 
-/// Неотрицательное конечное число (длины, радиусы, толщины).
+/// Non-negative finite number (lengths, radii, thicknesses).
 fn sane(value: f32) -> f32 {
     finite(value).max(0.0)
 }
 
-/// Яркость в процентах: конечное число в диапазоне 0..300.
+/// Brightness in percent: a finite number in the 0..300 range.
 ///
-/// 100 — исходный цвет, поэтому именно это значение стоит по умолчанию:
-/// при 100 % выбранный в редакторе цвет совпадает с тем, что видно на экране.
+/// 100 means the original color, so that is the default value:
+/// at 100 % the color selected in the editor matches what is shown on screen.
 fn sane_brightness(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(0.0, BRIGHTNESS_MAX)
@@ -1402,12 +1402,12 @@ fn sane_brightness(value: f32) -> f32 {
     }
 }
 
-/// Осветляет или затемняет один канал цвета.
+/// Lightens or darkens a single color channel.
 ///
-/// `factor` — это `brightness / 100`. При `factor >= 1` канал «тянется» к
-/// белому (`255 - (255-c)/factor`), поэтому полностью насыщенный цвет
-/// (например, чистый красный) при 200 % действительно становится светлее, а не
-/// упирается в отсечку. При `factor < 1` канал линейно темнеет к чёрному.
+/// `factor` is `brightness / 100`. For `factor >= 1`, the channel is pulled toward
+/// white (`255 - (255-c)/factor`), so a fully saturated color
+/// (for example, pure red) really does become lighter at 200 % instead of
+/// hitting a clamp. For `factor < 1`, the channel darkens linearly toward black.
 fn brighten_channel(channel: u8, factor: f32) -> u8 {
     let value = channel as f32;
     let result = if factor >= 1.0 {
@@ -1460,7 +1460,7 @@ mod tests {
         assert!(crosshair.art.is_none());
         assert_eq!(crosshair.animation, AnimCfg::default());
 
-        let cross = crosshair.cross.expect("по умолчанию крест включён");
+        let cross = crosshair.cross.expect("cross is enabled by default");
         assert_eq!(cross.thickness, 2.0);
         assert_eq!(cross.gap, 3.0);
         assert!(cross.top && cross.bottom && cross.left && cross.right);
@@ -1481,7 +1481,7 @@ mod tests {
         }"#;
 
         let crosshair: Crosshair =
-            serde_json::from_str(json).expect("старый config.json должен читаться");
+            serde_json::from_str(json).expect("old config.json must be readable");
         assert!(crosshair.visible);
         assert_eq!(crosshair.offset, (0.0, 0.0));
         assert_eq!(crosshair.rotation, 0.0);
@@ -1506,13 +1506,13 @@ mod tests {
             art: Some(art),
             ..Crosshair::default()
         };
-        let json = serde_json::to_string(&crosshair).expect("сериализация");
-        let parsed: Crosshair = serde_json::from_str(&json).expect("разбор");
+        let json = serde_json::to_string(&crosshair).expect("serialization");
+        let parsed: Crosshair = serde_json::from_str(&json).expect("parse");
         assert_eq!(parsed, crosshair);
 
-        // Старый art без поля pixel_size получает размер 1.0.
+        // Old art without the pixel_size field gets size 1.0.
         let json = r#"{"rows":[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"color":[255,255,255,255]}"#;
-        let art: PixelArt = serde_json::from_str(json).expect("старый art должен читаться");
+        let art: PixelArt = serde_json::from_str(json).expect("old art must be readable");
         assert_eq!(art.pixel_size, 1.0);
         assert!(art.get(0, 0));
     }
@@ -1534,18 +1534,18 @@ mod tests {
         art.set_symmetric(3, 4, true);
         crosshair.art = Some(art);
 
-        let json = serde_json::to_string(&crosshair).expect("сериализация");
-        let parsed: Crosshair = serde_json::from_str(&json).expect("разбор");
+        let json = serde_json::to_string(&crosshair).expect("serialization");
+        let parsed: Crosshair = serde_json::from_str(&json).expect("parse");
         assert_eq!(parsed, crosshair);
     }
 
     #[test]
     fn brightness_semantics() {
-        // 100 % — цвет не меняется.
+        // 100 % — color unchanged.
         for channel in [0u8, 1, 64, 128, 254, 255] {
             assert_eq!(brighten_channel(channel, 1.0), channel);
         }
-        // Ниже 100 % — темнее, выше — светлее, но не больше 255.
+        // Below 100 % — darker, above — lighter, but never more than 255.
         assert!(brighten_channel(128, 0.5) < 128);
         assert!(brighten_channel(128, 2.0) > 128);
         assert!(brighten_channel(128, 100.0) >= 253);
@@ -1553,8 +1553,8 @@ mod tests {
         assert_eq!(brighten_channel(255, 2.0), 255);
         assert_eq!(sane_brightness(f32::NAN), 100.0);
         assert_eq!(sane_brightness(1000.0), 300.0);
-        // paint_with: при 100 % цвет остаётся видимым, при нулевой
-        // прозрачности кисть не создаётся вовсе.
+        // paint_with: at 100 % the color remains visible; at zero
+        // opacity the brush is not created at all.
         assert!(paint_with([10, 20, 30, 255], 255, 100.0, true).is_some());
         assert!(paint_with([10, 20, 30, 255], 0, 100.0, true).is_none());
         assert!(paint_with([10, 20, 30, 0], 255, 100.0, true).is_none());
@@ -1576,8 +1576,8 @@ mod tests {
 
     #[test]
     fn crosshair_renders_at_many_resolutions_and_stays_centered() {
-        // Разные разрешения, включая нечётные и кастомные: центр масс
-        // непрозрачных пикселей должен совпадать с центром экрана.
+        // Different resolutions, including odd and custom ones: the center of mass
+        // of opaque pixels must match the screen center.
         let resolutions = [
             (1920u32, 1080u32),
             (1366, 768),
@@ -1601,9 +1601,9 @@ mod tests {
         }
 
         for (w, h) in resolutions {
-            // Для больших экранов достаточно центрального фрагмента:
-            // рисуем в буфер размером с экран только для небольших, иначе
-            // проверяем центр в окне 512×512.
+            // For large screens a central fragment is enough:
+            // render into a screen-sized buffer only for small ones; otherwise
+            // check the center in a 512×512 window.
             let (pw, ph) = if w <= 1920 { (w, h) } else { (512, 512) };
             let mut pixmap = Pixmap::new(pw, ph).expect("pixmap");
             let scale = Crosshair::unit_scale_for_height(h as i32);
@@ -1611,14 +1611,14 @@ mod tests {
             let cy = ph as f32 / 2.0;
             crosshair.draw_at(&mut pixmap, cx, cy, scale);
             let (mx, my, sum) = centroid(&pixmap);
-            assert!(sum > 0.0, "{w}x{h}: прицел не нарисован");
+            assert!(sum > 0.0, "{w}x{h}: crosshair was not drawn");
             assert!(
                 (mx - cx as f64).abs() < 0.05,
-                "{w}x{h}: центр X = {mx}, ожидался {cx}"
+                "{w}x{h}: center X = {mx}, expected {cx}"
             );
             assert!(
                 (my - cy as f64).abs() < 0.05,
-                "{w}x{h}: центр Y = {my}, ожидался {cy}"
+                "{w}x{h}: center Y = {my}, expected {cy}"
             );
         }
     }
@@ -1645,8 +1645,8 @@ mod tests {
 
     #[test]
     fn gap_slider_only_moves_beam_starts() {
-        // Увеличение зазора не должно менять яркость/цвет и должно сдвигать
-        // внутренние концы лучей симметрично.
+        // Increasing the gap must not change brightness/color and must move the
+        // inner ends of the arms symmetrically.
         let make = |gap: f32| {
             let mut c = Crosshair::default();
             c.outline = false;
@@ -1666,12 +1666,12 @@ mod tests {
         let mut b = Pixmap::new(200, 200).expect("pixmap");
         make(10.0).draw_at(&mut b, 100.0, 100.0, 1.0);
 
-        // Пиксель в зазоре (100, 95) пуст при gap=10 и занят при gap=2
-        // (верхний луч при gap=2 идёт от y=89 до y=98).
+        // The pixel in the gap (100, 95) is empty at gap=10 and filled at gap=2
+        // (with gap=2 the top arm goes from y=89 to y=98).
         let alpha_at = |pm: &Pixmap, x: usize, y: usize| pm.data()[(y * 200 + x) * 4 + 3];
         assert_eq!(alpha_at(&a, 100, 95), 255);
         assert_eq!(alpha_at(&b, 100, 95), 0);
-        // Цвет пикселя луча не зависит от зазора.
+        // The color of an arm pixel does not depend on the gap.
         let idx = (95 * 200 + 100) * 4;
         assert_eq!(&a.data()[idx..idx + 3], &[200, 100, 50]);
     }
@@ -1692,11 +1692,11 @@ mod tests {
         let mut pm = Pixmap::new(100, 100).expect("pixmap");
         c.draw_at(&mut pm, 50.0, 50.0, 1.0);
         let alpha = |x: usize, y: usize| pm.data()[(y * 100 + x) * 4 + 3];
-        assert_eq!(alpha(50, 35), 255); // верхний луч длинный
-        assert_eq!(alpha(50, 64), 0); // нижний короткий (до y=56)
+        assert_eq!(alpha(50, 35), 255); // top arm is long
+        assert_eq!(alpha(50, 64), 0); // bottom arm is short (up to y=56)
         assert_eq!(alpha(50, 55), 255);
-        assert_eq!(alpha(40, 50), 255); // левый луч
-        assert_eq!(alpha(60, 50), 0); // правый луч выключен (длина 0)
+        assert_eq!(alpha(40, 50), 255); // left arm
+        assert_eq!(alpha(60, 50), 0); // right arm is disabled (length 0)
     }
 
     #[test]
@@ -1736,7 +1736,7 @@ mod tests {
         assert_eq!(c.offset, (0.0, 1000.0));
         assert_eq!(c.brightness, 100.0);
         assert_eq!(c.outline_thickness, 0.0);
-        let cross = c.cross.expect("крест");
+        let cross = c.cross.expect("cross");
         assert_eq!(cross.thickness, 0.0);
         assert_eq!(cross.gap, 0.0);
     }
@@ -1760,26 +1760,26 @@ mod tests {
         let mut pm = Pixmap::new(100, 100).expect("pixmap");
         c.draw_at(&mut pm, 50.0, 50.0, 1.0);
         let alpha = |x: usize, y: usize| pm.data()[(y * 100 + x) * 4 + 3];
-        // Перекладина непрерывна через центр.
-        // Перекладина толщиной 2 px занимает две строки пикселей (49 и 50).
+        // The bar is continuous through the center.
+        // A bar with thickness 2 px occupies two pixel rows (49 and 50).
         assert_eq!(alpha(50, 49), 255);
         assert_eq!(alpha(50, 50), 255);
         assert_eq!(alpha(36, 50), 255);
         assert_eq!(alpha(63, 49), 255);
-        // Ножка уходит вниз от перекладины — прицел выглядит как «T».
+        // The stem goes down from the bar — the crosshair looks like "T".
         assert_eq!(alpha(50, 51), 255);
         assert_eq!(alpha(50, 56), 255);
         assert!(alpha(50, 60) < 255);
         assert_eq!(alpha(50, 61), 0);
-        // Сверху луча нет: не перевёрнутая «⊥».
+        // There is no arm above: not an upside-down "⊥".
         assert_eq!(alpha(50, 44), 0);
         assert_eq!(alpha(50, 37), 0);
     }
 
     #[test]
     fn t_shape_old_top_only_preset_also_draws_stem_down() {
-        // Старые пресеты хранили ножку в верхнем луче. Она должна
-        // рисоваться вниз, чтобы «T» не была перевёрнутой.
+        // Old presets stored the stem in the top arm. It must
+        // be drawn downward so the "T" is not upside-down.
         let mut c = Crosshair::default();
         c.outline = false;
         if let Some(cross) = &mut c.cross {
@@ -1804,7 +1804,7 @@ mod tests {
     fn legacy_corners_field_is_ignored_on_load() {
         let json = r#"{"visible":true,"corners":{"length":10.0,"thickness":2.0,"gap":10.0,"color":[255,0,0,255]}}"#;
         let parsed: Crosshair =
-            serde_json::from_str(json).expect("старый конфиг с уголками читается");
+            serde_json::from_str(json).expect("old config with corners is readable");
         assert!(parsed.cross.is_some());
         assert!(parsed.ring.is_none());
     }
@@ -1827,7 +1827,7 @@ mod tests {
         assert!(end.is_rest());
         assert!(!rt.is_animating(&cfg));
 
-        // Поза применяется к геометрии: зазор и масштаб.
+        // The pose is applied to geometry: gap and scale.
         let mut c = Crosshair::default();
         c.outline = false;
         c.opacity = 200;
@@ -1837,7 +1837,7 @@ mod tests {
             rot_extra: 10.0,
             opacity_mul: 0.5,
         });
-        let cross = posed.cross.expect("крест");
+        let cross = posed.cross.expect("cross");
         assert!((cross.gap - 11.0).abs() < 1e-4);
         assert!((cross.thickness - 4.0).abs() < 1e-4);
         assert!((posed.rotation - 10.0).abs() < 1e-4);

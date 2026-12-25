@@ -7,7 +7,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-// (vendored: поддержка proc-macro `pollster::main` удалена — она не нужна)
+// (vendored: proc-macro support for `pollster::main` has been removed — it is not needed)
 
 /// An extension trait that allows blocking on a future in suffix position.
 pub trait FutureExt: Future {

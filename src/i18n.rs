@@ -1,14 +1,14 @@
-//! Локализация интерфейса OverHUD: английский (по умолчанию) и русский.
+//! OverHUD interface localization: English (default) and Russian.
 //!
-//! Приём простой: в коде интерфейса пишется английская строка, а [`t`]
-//! возвращает её русский перевод, если выбран русский язык. Если перевода
-//! нет — возвращается английский оригинал, поэтому интерфейс никогда не
-//! остаётся с «дырами».
+//! The approach is simple: the UI code uses an English string, and [`t`]
+//! returns its Russian translation if Russian is selected. If there is no
+//! translation — the English original is returned, so the interface never
+//! has "holes".
 
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Язык интерфейса.
+/// Interface language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
@@ -20,7 +20,7 @@ pub enum Language {
 impl Language {
     pub const ALL: [Language; 2] = [Language::English, Language::Russian];
 
-    /// Название языка на нём самом (не переводится).
+    /// The name of the language in that language (not translated).
     pub fn native_name(self) -> &'static str {
         match self {
             Language::English => "English",
@@ -39,7 +39,7 @@ impl Language {
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
-/// Устанавливает текущий язык интерфейса.
+/// Sets the current interface language.
 pub fn set_language(language: Language) {
     CURRENT.store(
         match language {
@@ -50,7 +50,7 @@ pub fn set_language(language: Language) {
     );
 }
 
-/// Текущий язык интерфейса.
+/// Current interface language.
 pub fn language() -> Language {
     if CURRENT.load(Ordering::Relaxed) == 1 {
         Language::Russian
@@ -59,7 +59,7 @@ pub fn language() -> Language {
     }
 }
 
-/// Переводит английскую строку `en` на текущий язык интерфейса.
+/// Translates the English string `en` into the current interface language.
 pub fn t(en: &'static str) -> &'static str {
     match language() {
         Language::English => en,
@@ -67,11 +67,11 @@ pub fn t(en: &'static str) -> &'static str {
     }
 }
 
-/// Перевод строки с подстановкой: `tf("... {}", &[&value])`.
+/// Translates a string with substitutions: `tf("... {}", &[&value])`.
 ///
-/// Плейсхолдеры `{}` заменяются по порядку; лишние аргументы игнорируются,
-/// недостающие остаются пустыми. Нужен, чтобы форматирование работало и для
-/// английского оригинала, и для русского перевода с другим порядком слов.
+/// `{}` placeholders are replaced in order; extra arguments are ignored,
+/// missing ones remain empty. Needed so formatting works for both the
+/// English original and a Russian translation with a different word order.
 pub fn tf(en: &'static str, args: &[&str]) -> String {
     let template = t(en);
     let mut out = String::with_capacity(template.len() + 16);
@@ -89,10 +89,10 @@ pub fn tf(en: &'static str, args: &[&str]) -> String {
     out
 }
 
-/// Перевод строки (для строк без параметров) на текущий язык.
+/// Translates a string (for strings without parameters) into the current language.
 pub fn ru(en: &str) -> &str {
     match en {
-        // --- Навигация и верхняя панель -----------------------------------
+        // --- Navigation and top bar -----------------------------------------
         "My Library" => "Моя библиотека",
         "Designer" => "Редактор",
         "Settings" => "Настройки",
@@ -102,7 +102,7 @@ pub fn ru(en: &str) -> &str {
         "Open OverHUD" => "Открыть OverHUD",
         "Open hotkey settings" => "Настроить горячие клавиши",
         "Exit" => "Выход",
-        // --- Трей: имя активного прицела -----------------------------------
+        // --- Tray: active crosshair name ------------------------------------
         "Current crosshair: {}" => "Текущий прицел: {}",
         "Custom crosshair" => "Пользовательский прицел",
         "Default crosshair" => "Стандартный прицел",
@@ -112,7 +112,7 @@ pub fn ru(en: &str) -> &str {
         "EN" => "EN",
         "RU" => "RU",
 
-        // --- Библиотека ----------------------------------------------------
+        // --- Library --------------------------------------------------------
         "{} saved" => "{} сохранено",
         "Saved crosshairs: preview, date, Use / Edit / Export / Delete."
             => "Сохранённые прицелы: превью, дата, Use / Edit / Export / Delete.",
@@ -141,7 +141,7 @@ pub fn ru(en: &str) -> &str {
         "No parameters yet — open Designer and save a crosshair."
             => "Пока нет параметров — откройте редактор и сохраните прицел.",
 
-        // --- Редактор ------------------------------------------------------
+        // --- Editor ---------------------------------------------------------
         "Changes are applied to the overlay live. Save the crosshair to the library so you don't lose it."
             => "Изменения сразу видны на оверлее. Сохраните прицел в библиотеку, чтобы не потерять.",
         "Crosshair" => "Прицел",
@@ -214,7 +214,7 @@ pub fn ru(en: &str) -> &str {
         "LMB — draw, RMB — erase. Symmetry mirrors the stroke on both axes."
             => "ЛКМ — рисовать, ПКМ — стирать. Симметрия отражает штрих по обеим осям.",
 
-        // --- Анимация ------------------------------------------------------
+        // --- Animation ------------------------------------------------------
         "Animation" => "Анимация",
         "Animation is available for crosshairs (cross, T-cross, ring). Dot-only and pixel art stay still."
             => "Анимация доступна для прицелов (крест, Т-крест, кольцо). Точка и рисунок остаются неподвижными.",
@@ -228,7 +228,7 @@ pub fn ru(en: &str) -> &str {
         "%" => "%",
         " u" => " у.е.",
 
-        // --- Настройки -----------------------------------------------------
+        // --- Settings -------------------------------------------------------
         "Overlay options, scaling, hotkeys, updates and reset."
             => "Параметры оверлея, масштабирование, горячие клавиши, обновления и сброс.",
         "Game mode" => "Режим игры",
@@ -283,7 +283,7 @@ pub fn ru(en: &str) -> &str {
         "crosshair and overlay options are back to defaults"
             => "прицел и параметры оверлея возвращены к значениям по умолчанию",
 
-        // --- Диалоги -------------------------------------------------------
+        // --- Dialogs --------------------------------------------------------
         "Preset name" => "Название пресета",
         "e.g. Neon Cross" => "Например, Neon Cross",
         "All crosshair parameters are saved: layers, rays, color, brightness, outline, offset, rotation, animation and pixel art."
@@ -308,7 +308,7 @@ pub fn ru(en: &str) -> &str {
         "Imported crosshair" => "Импортированный прицел",
         "Untitled" => "Без названия",
 
-        // --- Уведомления ---------------------------------------------------
+        // --- Notifications --------------------------------------------------
         "Overlay enabled" => "Оверлей включён",
         "Overlay hidden" => "Оверлей скрыт",
         "Could not save settings" => "Не удалось сохранить настройки",
@@ -334,7 +334,7 @@ pub fn ru(en: &str) -> &str {
         "You are up to date" => "У вас последняя версия",
         "Update check failed" => "Не удалось проверить обновления",
 
-        // --- Ошибки/служебное ---------------------------------------------
+        // --- Errors/service -------------------------------------------------
         "unknown type «{}»" => "неизвестный тип «{}»",
         "color must have four RGBA channels" => "цвет должен содержать четыре канала RGBA",
         "could not parse the crosshair" => "не удалось разобрать прицел",
@@ -364,7 +364,7 @@ pub fn ru(en: &str) -> &str {
         "could not send settings to the overlay: {}" => "не удалось отправить настройки в оверлей: {}",
         "could not save config.json: {}" => "не удалось сохранить config.json: {}",
         "could not save config.json on exit: {}" => "не удалось сохранить config.json при выходе: {}",
-        // --- Дополнительные строки интерфейса -------------------------------
+        // --- Additional interface strings ------------------------------------
         "Insert" => "Вставить",
         "Dot radius" => "Радиус точки",
         "Game mode: Borderless Windowed (recommended)"

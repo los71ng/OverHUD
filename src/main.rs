@@ -1,17 +1,17 @@
-// В релизной сборке не показываем консольное окно — это GUI-приложение.
+// Do not show a console window in release builds — this is a GUI application.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Точка входа: окно настроек (eframe/egui) + отдельный поток оверлея (WinAPI).
+//! Entry point: settings window (eframe/egui) + a separate overlay thread (WinAPI).
 //!
-//! * При закрытии окна настроек `eframe::run_native` возвращает управление,
-//!   после чего `OverlayHandle` посылает потоку оверлея WM_QUIT и дожидается
-//!   его завершения — процесс закрывается целиком.
-//! * Окно настроек сначала пробует рендерер wgpu (DX12, включая программный
-//!   WARP), а если он недоступен на этой видеокарте/системе — автоматически
-//!   перезапускает себя с OpenGL (glow). Оверлей вообще не использует GPU.
-//! * Размер и позиция окна настроек подбираются под рабочую область
-//!   основного монитора, чтобы окно открывалось по центру на любом
-//!   разрешении и не уезжало под панель задач.
+//! * When the settings window closes, `eframe::run_native` returns control,
+//!   after which `OverlayHandle` sends WM_QUIT to the overlay thread and waits
+//!   for it to finish — the process terminates completely.
+//! * The settings window first tries the wgpu renderer (DX12, including software
+//!   WARP), and if it is unavailable on this graphics card/system, automatically
+//!   restarts itself with OpenGL (glow). The overlay does not use the GPU at all.
+//! * The size and position of the settings window are fitted to the work area
+//!   of the primary monitor so the window opens centered at any
+//!   resolution and does not slide under the taskbar.
 
 mod config;
 mod crosshair;
@@ -25,33 +25,33 @@ mod update;
 use anyhow::Context;
 use std::sync::{Arc, Mutex};
 
-/// Насколько клиентская область может занимать рабочую область монитора.
-/// Небольшой запас оставляет воздух вокруг окна и не даёт ему упираться в края.
+/// How much of the monitor work area the client area may occupy.
+/// A small margin leaves breathing room around the window and keeps it off the edges.
 const FIT_WIDTH: f32 = 0.94;
 const FIT_HEIGHT: f32 = 0.93;
-/// Минимальный и максимальный автоматический масштаб интерфейса.
+/// Minimum and maximum automatic interface scale.
 const MIN_ZOOM: f32 = 0.65;
 const MAX_ZOOM: f32 = 1.5;
-/// Минимальный размер окна в логических точках макета (до масштаба).
+/// Minimum window size in logical layout points (before scaling).
 const MIN_LAYOUT_WIDTH: f32 = 360.0;
 const MIN_LAYOUT_HEIGHT: f32 = 480.0;
-/// Аргумент командной строки / переменная окружения для выбора OpenGL.
+/// Command-line argument / environment variable for selecting OpenGL.
 const RENDERER_ARG: &str = "--renderer=glow";
 const RENDERER_ENV: &str = "CROSSHAIR_RENDERER";
-/// Аргумент «показать окно сейчас» (даже если обычный запуск стартует в трее).
+/// "Show window now" argument (even when a normal launch starts in the tray).
 const SHOW_WINDOW_ARG: &str = "--show-window";
-/// Метка процесса, перезапущенного из-за недоступности wgpu.
+/// Process marker for a process restarted because wgpu was unavailable.
 const FALLBACK_CHILD_ENV: &str = "OVERHUD_FALLBACK_CHILD";
 
 fn main() -> anyhow::Result<()> {
-    // Важно сделать это до создания окон, чтобы оверлей и egui
-    // использовали одинаковые физические пиксели на HiDPI-мониторах.
+    // Important to do this before creating windows so the overlay and egui
+    // use the same physical pixels on HiDPI monitors.
     enable_dpi_awareness();
 
-    // Единственный экземпляр: повторный запуск (например, ярлыком с рабочего
-    // стола, когда окно уже свёрнуто в трей) просто показывает окно уже
-    // работающего OverHUD. Процесс-наследник после отката на OpenGL мьютекс
-    // не занимает: его родитель ещё держит его до завершения дочернего.
+    // Single instance: a second launch (for example, from a desktop shortcut
+    // while the window is already hidden in the tray) simply shows the window of the
+    // already running OverHUD. The fallback child process does not acquire the mutex:
+    // its parent still holds it until the child exits.
     let _single_instance = if is_fallback_child() {
         None
     } else {
@@ -65,7 +65,7 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    // Загружаем профили (или создаём Default при первом запуске / миграции).
+    // Load profiles (or create Default on first launch / migration).
     let mut config = match config::load_config() {
         Ok(config) => config,
         Err(error) => {
@@ -74,8 +74,8 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    // Первый запуск (включая обновление со старой версии, где флага ещё нет)
-    // показывает обычное окно; все последующие запуски стартуют сразу в трее.
+    // First launch (including an upgrade from an older version without the flag)
+    // shows the regular window; all subsequent launches start directly in the tray.
     let first_run = !config.first_run_complete;
     if first_run {
         config.first_run_complete = true;
@@ -87,8 +87,8 @@ fn main() -> anyhow::Result<()> {
         || is_fallback_child()
         || std::env::args().any(|arg| arg == SHOW_WINDOW_ARG));
 
-    // Язык и тема применяются до создания интерфейса, чтобы первый кадр
-    // сразу рисовался в выбранном оформлении.
+    // Language and theme are applied before creating the UI so the first frame
+    // is rendered in the selected appearance immediately.
     i18n::set_language(config.language);
     theme::set_theme(config.theme);
 
@@ -114,10 +114,10 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Err(error) if renderer == eframe::Renderer::Wgpu => {
-            // wgpu не смог инициализироваться (старая видеокарта/драйвер,
-            // урезанная сессия и т. п.). Перезапускаем окно настроек с OpenGL:
-            // новый процесс нужен потому, что цикл событий winit нельзя
-            // создать дважды в одном процессе.
+            // wgpu failed to initialize (old graphics card/driver,
+            // restricted session, etc.). Restart the settings window with OpenGL:
+            // a new process is needed because winit's event loop cannot be
+            // created twice in one process.
             eprintln!("[ui] wgpu renderer unavailable ({error}); restarting with OpenGL (glow)");
             drop(overlay_handle);
             relaunch_with_glow()?;
@@ -130,7 +130,7 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Какой рендерер запрошен у этого процесса.
+/// Which renderer was requested for this process.
 fn requested_renderer() -> eframe::Renderer {
     let by_env = std::env::var(RENDERER_ENV)
         .map(|value| value.eq_ignore_ascii_case("glow"))
@@ -143,14 +143,14 @@ fn requested_renderer() -> eframe::Renderer {
     }
 }
 
-/// Этот процесс — повторный запуск с OpenGL после отказа wgpu?
+/// Is this process a restart with OpenGL after wgpu failed?
 fn is_fallback_child() -> bool {
     std::env::var(FALLBACK_CHILD_ENV)
         .map(|value| value == "1")
         .unwrap_or(false)
 }
 
-/// Перезапускает приложение с OpenGL-рендерером (glow).
+/// Restarts the application with the OpenGL renderer (glow).
 fn relaunch_with_glow() -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("could not determine the exe path")?;
     let status = std::process::Command::new(exe)
@@ -166,10 +166,10 @@ fn relaunch_with_glow() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Запускает окно настроек выбранным рендерером.
+/// Starts the settings window with the selected renderer.
 ///
-/// `start_hidden` — очередной (не первый) запуск: окно создаётся скрытым и
-/// приложение живёт в системном трее, пока пользователь не откроет окно.
+/// `start_hidden` — a later (non-first) launch: the window is created hidden and
+/// the app lives in the system tray until the user opens the window.
 fn run_ui(
     renderer: eframe::Renderer,
     shared: &Arc<Mutex<overlay::OverlaySettings>>,
@@ -178,32 +178,32 @@ fn run_ui(
     start_hidden: bool,
 ) -> std::result::Result<(), String> {
     let layout = initial_window_layout();
-    // Размер окна задаётся в логических точках ОС (до DPI), а egui получает
-    // собственный zoom_factor. Вместе они дают физический размер
-    // BASE × zoom × DPI и неизменный макет BASE в точках egui.
+    // The window size is specified in OS logical points (before DPI), and egui gets
+    // its own zoom_factor. Together they produce the physical size
+    // BASE × zoom × DPI with the layout BASE unchanged in egui points.
     let (width, height) = (layout.width, layout.height);
     let min_width = MIN_LAYOUT_WIDTH * layout.zoom;
     let min_height = MIN_LAYOUT_HEIGHT * layout.zoom;
 
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
-    // Без предпочтений: подойдёт любая доступная видеокарта (дискретная,
-    // встроенная или программный адаптер WARP).
+    // No preferences: any available graphics card will do (discrete,
+    // integrated, or the software WARP adapter).
     wgpu_options.power_preference = eframe::wgpu::PowerPreference::None;
 
     let native_options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([width, height])
             .with_min_inner_size([min_width, min_height])
-            // Заголовок окна рисуем сами: нативные «тёмные» заголовки Windows
-            // недоступны на части сборок Win10, а собственный заголовок
-            // одинаково аккуратно выглядит в тёмной и светлой темах.
+            // We draw the window title bar ourselves: native Windows "dark" title bars
+            // are unavailable on some Win10 builds, while a custom title bar
+            // looks equally clean in dark and light themes.
             .with_decorations(false)
             .with_resizable(true)
             .with_title("OverHUD")
             .with_icon(app_icon())
             .with_visible(!start_hidden),
-        // eframe центрирует окно на основном мониторе; на первом кадре
-        // SettingsApp дополнительно выравнивает его по рабочей области.
+        // eframe centers the window on the primary monitor; on the first frame
+        // SettingsApp additionally aligns it to the work area.
         centered: true,
         renderer,
         wgpu_options,
@@ -229,7 +229,7 @@ fn run_ui(
     .map_err(|error| format!("{error}"))
 }
 
-/// Иконка окна и панели задач: знак OverHUD «OH» с Санта-шляпой.
+/// Window and taskbar icon: the OverHUD "OH" mark with a Santa hat.
 fn app_icon() -> eframe::egui::IconData {
     const SIZE: u32 = 320;
     const RGBA: &[u8] = include_bytes!("../assets/logo.rgba");
@@ -241,8 +241,8 @@ fn app_icon() -> eframe::egui::IconData {
     }
 }
 
-/// Итоговый масштаб окна настроек: размер клиентской области в логических
-/// точках ОС (он же размер окна) и zoom_factor для egui.
+/// Final scale of the settings window: client area size in OS logical
+/// points (which is also the window size) and zoom_factor for egui.
 #[derive(Clone, Copy)]
 struct WindowLayout {
     width: f32,
@@ -250,13 +250,13 @@ struct WindowLayout {
     zoom: f32,
 }
 
-/// Подбирает масштаб интерфейса под рабочую область основного монитора.
+/// Chooses the interface scale to fit the primary monitor work area.
 ///
-/// Базовый макет 1120×774 (включая собственный заголовок) в точках egui
-/// остаётся неизменным, а окно и весь интерфейс масштабируются целиком:
-/// на 1366×768 он чуть уменьшается и целиком помещается по высоте, на
-/// 1600×900 и 1920×1080 — слегка увеличивается, на 3440×1440 упирается в
-/// разумный предел 1.5×, чтобы элементы не были гигантскими.
+/// The base 1120×774 layout (including the custom title bar) in egui points
+/// remains unchanged, while the window and the whole interface scale together:
+/// at 1366×768 it shrinks slightly and fits entirely in height; at
+/// 1600×900 and 1920×1080 it grows slightly; at 3440×1440 it hits the
+/// reasonable limit of 1.5×, so elements do not become gigantic.
 fn initial_window_layout() -> WindowLayout {
     let scale = dpi_scale().max(0.5);
     let (work_w, work_h) = match overlay::primary_work_area() {
@@ -266,16 +266,16 @@ fn initial_window_layout() -> WindowLayout {
     window_layout_for(work_w, work_h, scale)
 }
 
-/// Подбирает zoom для заданной рабочей области (в физических пикселях) и
-/// масштаба DPI. Вынесено отдельно, чтобы проверять раскладку в тестах.
+/// Chooses zoom for a given work area (in physical pixels) and
+/// DPI scale. Kept separate so the layout can be tested.
 fn window_layout_for(work_w: f32, work_h: f32, scale: f32) -> WindowLayout {
     const BASE_WIDTH: f32 = settings_ui::BASE_WIDTH;
     const BASE_HEIGHT: f32 = settings_ui::BASE_HEIGHT;
 
     let scale = scale.max(0.5);
-    // Рабочая область в логических точках ОС — тех же, в которых задаётся
-    // размер окна. DPI уже учтён в work_w/work_h, поэтому zoom от него не
-    // зависит: на 150 % окно получает столько же места, сколько на 100 %.
+    // Work area in OS logical points — the same units used for the
+    // window size. DPI is already accounted for in work_w/work_h, so zoom does not
+    // depend on it: at 150 % the window gets the same amount of space as at 100 %.
     let logical_w = work_w / scale;
     let logical_h = work_h / scale;
     let fit = (logical_w * FIT_WIDTH / BASE_WIDTH).min(logical_h * FIT_HEIGHT / BASE_HEIGHT);
@@ -287,7 +287,7 @@ fn window_layout_for(work_w: f32, work_h: f32, scale: f32) -> WindowLayout {
     }
 }
 
-/// Масштаб основного монитора (96 DPI → 1.0).
+/// Primary monitor scale (96 DPI → 1.0).
 fn dpi_scale() -> f32 {
     use windows::Win32::UI::HiDpi::GetDpiForSystem;
     unsafe {
@@ -300,11 +300,11 @@ fn dpi_scale() -> f32 {
     }
 }
 
-/// Включает per-monitor DPI awareness v2.
+/// Enables per-monitor DPI awareness v2.
 ///
-/// Если режим уже задан (например, манифестом), ошибка ожидаема — тогда
-/// дополнительно пробуем system-DPI awareness, чтобы координаты окна
-/// и оверлея совпадали на мониторах с масштабированием.
+/// If the mode is already set (for example, by a manifest), an error is expected —
+/// then we additionally try system-DPI awareness so window and
+/// overlay coordinates match on scaled monitors.
 fn enable_dpi_awareness() {
     use windows::Win32::UI::HiDpi::{
         SetProcessDpiAwareness, SetProcessDpiAwarenessContext,
@@ -315,10 +315,10 @@ fn enable_dpi_awareness() {
         if let Err(error) =
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         {
-            // Если контекст уже задан манифестом — ошибка ожидаема. Но если
-            // per-monitor v2 недоступен, включаем хотя бы system-DPI awareness:
-            // иначе на мониторах с масштабированием окно и оверлей считают
-            // координаты в разных единицах и прицел уезжает от центра.
+            // If the context is already set by a manifest — error expected. But if
+            // per-monitor v2 is unavailable, enable at least system-DPI awareness:
+            // otherwise on scaled monitors the window and overlay compute
+            // coordinates in different units and the crosshair drifts away from the center.
             eprintln!("[dpi] SetProcessDpiAwarenessContext: {error} — trying system-DPI awareness");
             if let Err(fallback) = SetProcessDpiAwareness(PROCESS_SYSTEM_DPI_AWARE) {
                 eprintln!("[dpi] SetProcessDpiAwareness: {fallback}");
@@ -375,8 +375,8 @@ mod tests {
             (5120.0, 2880.0, 1.5),
         ] {
             let layout = window_layout_for(work_w, work_h, dpi);
-            // Окно задаётся в логических точках ОС, поэтому физический размер
-            // равен width × DPI и должен помещаться в физическую рабочую область.
+            // The window is defined in OS logical points, so the physical size
+            // equals width × DPI and must fit into the physical work area.
             let physical_w = layout.width * dpi;
             let physical_h = layout.height * dpi;
             assert!(

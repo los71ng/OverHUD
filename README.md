@@ -4,7 +4,7 @@
 
 # OverHUD
 
-**Настраиваемый прицел-оверлей для игр на Windows 10/11 x64**
+**Customizable crosshair overlay for games on Windows 10/11 x64**
 
 Rust · egui 0.29 (wgpu/DX12 + glow) · WinAPI layered window · tiny-skia
 
@@ -14,176 +14,176 @@ Rust · egui 0.29 (wgpu/DX12 + glow) · WinAPI layered window · tiny-skia
 [![egui](https://img.shields.io/badge/egui-0.29-ff5c7a?style=flat-square)](#)
 [![Version](https://img.shields.io/badge/version-1.1.1-00b894?style=flat-square)](#)
 
-<a href="#features">Возможности</a> ·
-<a href="#screenshots">Скриншоты</a> ·
-<a href="#install">Установка</a> ·
-<a href="#build">Сборка</a> ·
-<a href="#ui">Интерфейс</a> ·
-<a href="#license">Лицензия</a>
+<a href="#features">Features</a> ·
+<a href="#screenshots">Screenshots</a> ·
+<a href="#install">Installation</a> ·
+<a href="#build">Build</a> ·
+<a href="#ui">Interface</a> ·
+<a href="#license">License</a>
 
 </div>
 
 ---
 
-**OverHUD** рисует прицел в небольшом прозрачном click-through окне поверх всех окон. Он не внедряется в игру и не читает память процесса — это обычное topmost-окно Windows с попиксельной прозрачностью и векторным рендером.
+**OverHUD** draws a crosshair in a small transparent click-through window on top of all other windows. It does not inject into the game or read process memory — it is a regular topmost Windows window with per-pixel transparency and vector rendering.
 
-> **Коротко:** точный центр на любом разрешении · живой WYSIWYG-редактор · Т-образный прицел и анимация · пиксель-арт 32×32 · библиотека пресетов · тёмная и светлая темы · русский и английский · трей и один экземпляр · x64-сборка без экзотических инструкций CPU.
+> **In short:** exact center at any resolution · live WYSIWYG editor · T-cross and shot animation · 32×32 pixel art · preset library · dark and light themes · English and Russian · tray and single instance · x64 build with no exotic CPU instructions.
 
 ---
 
 <a id="features"></a>
-## ✨ Возможности
+## ✨ Features
 
-### 🎯 Прицел и рендер
+### 🎯 Crosshair and rendering
 
-* **Точный центр на любом разрешении.** Оверлей — небольшое прозрачное click-through окно, центр которого совпадает с физическим центром основного монитора (включая нечётные и кастомные разрешения вроде 1365×769, 1366×768, 1600×900, 3440×1440). При смене разрешения/DPI (`WM_DISPLAYCHANGE`, `WM_DPICHANGED`) раскладка пересчитывается автоматически.
-* **Не пиксели, а условные единицы (у.е.).** 1 у.е. = 1 px на экране высотой 1080 px; на 1440p это 1.33 px, на 4K — 2 px, на 720p — 0.67 px. Прицел масштабируется пропорционально высоте экрана и выглядит одинаково на всех разрешениях.
-* **Качественная отрисовка.** Векторный рендер tiny-skia с антиалиасингом и суперсэмплингом до 3×3 выборок на пиксель — лучи гладкие даже на дробных масштабах (1366×768 → 0.711 у.е./px) и на 720p.
-* **Живой WYSIWYG-редактор.** Превью в Designer и карточках библиотеки рисуется тем же кодом (`Crosshair::draw_at`), что и оверлей: цвет, яркость, зазор, лучи и прозрачность совпадают с экраном, все изменения сразу применяются к оверлею.
-* **Т-образный прицел.** Перекладина через центр и ножка вниз — как буква «T», а не перевёрнутая «⊥»; в превью и оверлее выглядит одинаково.
-* **Анимация прицела.** Плавный импульс зазора по выстрелу (глобальный хук мыши): параметры `on_shot`, `shot_gap` и `shot_ms` хранятся в пресете и работают как в превью, так и в оверлее (для креста, Т-креста и кольца; точка и рисунок статичны).
-* **Рисование прицела.** Встроенный редактор пиксель-арта 32×32: кисть, ластик (ПКМ — стереть), симметрия по обеим осям, «Отразить», «Очистить». Рисунок хранится в пресете и не теряется при переключении формы.
-* **Работает на любом железе.** Оверлей рисуется через GDI (CPU) и не зависит от видеокарты; окно настроек сначала использует wgpu (DX12, включая программный WARP), а при недоступности автоматически перезапускается с OpenGL (glow). Сборка — обычный x86-64 без инструкций, специфичных для конкретного CPU.
+* **Exact center at any resolution.** The overlay is a small transparent click-through window whose center matches the physical center of the primary monitor (including odd and custom resolutions such as 1365×769, 1366×768, 1600×900, 3440×1440). When the resolution or DPI changes (`WM_DISPLAYCHANGE`, `WM_DPICHANGED`), the layout is recalculated automatically.
+* **Not pixels, but arbitrary units (u).** 1 u = 1 px on a screen 1080 px tall; at 1440p that is 1.33 px, at 4K — 2 px, at 720p — 0.67 px. The crosshair scales proportionally to screen height and looks the same at every resolution.
+* **High-quality rendering.** Vector rendering with tiny-skia, anti-aliasing, and supersampling up to 3×3 samples per pixel — arms stay smooth even at fractional scales (1366×768 → 0.711 u/px) and at 720p.
+* **Live WYSIWYG editor.** The preview in Designer and library cards is drawn with the same code (`Crosshair::draw_at`) as the overlay: color, brightness, gap, arms, and opacity match the screen, and every change is applied to the overlay immediately.
+* **T-cross.** A horizontal bar through the center with a stem going down — like the letter “T”, not an upside-down “⊥”; it looks the same in the preview and the overlay.
+* **Crosshair animation.** A smooth gap pulse on shot (global mouse hook): `on_shot`, `shot_gap`, and `shot_ms` are stored in the preset and work in both the preview and the overlay (for cross, T-cross, and ring; dot and art stay static).
+* **Crosshair drawing.** Built-in 32×32 pixel-art editor: brush, eraser (RMB to erase), symmetry on both axes, “Mirror”, “Clear”. The drawing is stored in the preset and is not lost when switching shapes.
+* **Runs on any hardware.** The overlay is drawn through GDI (CPU) and does not depend on the graphics card; the settings window first uses wgpu (DX12, including software WARP) and automatically restarts with OpenGL (glow) when unavailable. The build is plain x86-64 with no CPU-specific instructions.
 
-### 🧩 Редактор и библиотека
+### 🧩 Editor and library
 
-* **Два режима настройки:**
-  * **Simple** — форма (крест / Т-крест / точка / кольцо / рисунок), длина лучей, толщина, зазор, цвет, прозрачность, яркость, обводка и точка в центре; шаг ползунков — 0.5;
-  * **Extended** — независимые слои (крест или Т-крест, точка, кольцо, пиксель-арт) с собственными цветами, отдельные длины и видимость каждого луча, скруглённые концы, смещение, поворот, обводка; шаг ползунков — 0.0001, значение показывается с нужной точностью без лишних нулей.
-* **Библиотека прицелов.** Пресеты в `crosshairs.json` хранят полный `Crosshair` (включая рисунок). При первом запуске библиотека пустая; старый плоский формат читается и конвертируется. Карточки показывают превью, дату и состав слоёв, кнопки **Use / Edit / Export / Delete**, активный пресет обведён акцентом и помечен «ACTIVE».
-* **Копирование только нужного.** Кнопка «Копировать» кладёт в буфер обмена только параметры прицела (JSON `{"format":"crosshair-overlay","version":1,"crosshair":{…}}`) — без ссылок на сайты, имён и дат. «Вставить» принимает этот JSON, «голый» `Crosshair`, старые пресеты (`kind/thickness/...`) и старые ссылки Share (`?d=base64`).
+* **Two editing modes:**
+  * **Simple** — shape (Cross / T-Cross / Dot / Ring / Art), arm length, thickness, gap, color, opacity, brightness, outline, and center dot; slider step 0.5;
+  * **Extended** — independent layers (cross or T-cross, dot, ring, pixel art) with their own colors, separate lengths and visibility of each arm, rounded caps, offset, rotation, outline; slider step 0.0001, values are shown with the needed precision and no trailing zeros.
+* **Crosshair library.** Presets in `crosshairs.json` store the complete `Crosshair` (including art). On first run the library is empty; the old flat format is read and converted. Cards show a preview, date, layer summary, and **Use / Edit / Export / Delete** buttons; the active preset is outlined with the accent color and marked “ACTIVE”.
+* **Copy only what you need.** The “Copy” button puts only the crosshair parameters into the clipboard (JSON `{"format":"crosshair-overlay","version":1,"crosshair":{…}}`) — no site links, names, or dates. “Insert” accepts this JSON, a bare `Crosshair`, old presets (`kind/thickness/...`), and old Share links (`?d=base64`).
 
-### 🪟 Окно, трей и запуск
+### 🪟 Window, tray, and startup
 
-* **Установщик (setup).** `OverHUD-Setup-1.1.1.exe` ставит `overhud.exe` в `%LOCALAPPDATA%\Programs\OverHUD` (права администратора не нужны), создаёт ярлыки в меню «Пуск» и на рабочем столе, регистрирует удаление в «Приложениях и возможностях» Windows (`uninstall.exe`) и умеет обновлять поверх старой версии. Тихая установка: `OverHUD-Setup-1.1.1.exe /S [/D=C:\путь]`, тихое удаление: `uninstall.exe /S`.
-* **Трей и один экземпляр.** После установки приложение живёт в системном трее со своим значком. Первый запуск открывает окно настроек; повторные запуски стартуют сразу в трей, а повторный запуск exe не создаёт второй экземпляр — приложение «просыпает» уже открытое окно. Меню трея показывает имя активного прицела и быстрые действия: скрыть/показать оверлей, следующий пресет, открыть настройки/горячие клавиши, выход.
-* **Современный интерфейс.** Тёмная («aurora») и светлая («фарфоровая») темы с автоматическим переключением всех элементов. Карточки со скруглением 16 px, мягкими тенями и верхним бликом, плавное радиальное свечение без ступенек, акцентные пилюли-заголовки, кнопки-«чипы» с реакцией на наведение и нажатие (скругление 10 px), плавные слайдеры, тумблеры и переключатели. Тема меняется на лету без перезапуска и без падений рендера. Модальные диалоги затемняют фон и не пропускают клики к окну под ними.
-* **Собственный заголовок и управление окном.** Окно настраивается без системной рамки: заголовок с логотипом, названием и версией рисуется в цветах активной темы и одинаково выглядит в тёмной и светлой теме. Заголовок можно перетаскивать, двойной клик разворачивает и восстанавливает окно, кнопки сворачивают, разворачивают и прячут окно в трей; края и углы меняют размер окна (с ограничением минимального размера), а при перетаскивании развёрнутого окна оно аккуратно восстанавливается и продолжает движение за курсором.
-* **Автоматическое масштабирование.** Базовый макет 1120×774 логических точек целиком масштабируется под рабочую область основного монитора (zoom 0.65×–1.5×, с учётом DPI), поэтому окно и все элементы целиком помещаются на 1365×769, 1366×768, 1600×900, 1920×1080, 2560×1440, 3440×1440, 4K и HiDPI-экранах.
-* **Прокрутка колесом мыши.** Колесо прокручивает активную вкладку (My Library, Designer, Settings), даже если курсор находится над боковой панелью или верхней полосой; встроенная прокрутка egui и запасной ручной сдвиг работают вместе.
+* **Installer (setup).** `OverHUD-Setup-1.1.1.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.1.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
+* **Tray and single instance.** After installation the app lives in the system tray with its own icon. The first launch opens the settings window; subsequent launches start directly in the tray, and running the exe again does not create a second instance — it wakes the already running window. The tray menu shows the active crosshair name and quick actions: hide/show overlay, next preset, open settings/hotkeys, exit.
+* **Modern interface.** Dark (“aurora”) and light (“porcelain”) themes with automatic switching of all elements. Cards with 16 px rounding, soft shadows, and a top highlight; smooth radial glow without banding; accent pill headings; chip buttons with hover and press feedback (10 px rounding); smooth sliders, toggles, and switches. The theme changes on the fly without restarting and without renderer crashes. Modal dialogs dim the background and block clicks from reaching the window underneath.
+* **Custom title bar and window controls.** The window is undecorated: the title bar with logo, name, and version is drawn in the active theme colors and looks the same in dark and light themes. The title bar can be dragged; double-click maximizes and restores the window; buttons minimize, maximize/restore, and hide the window to the tray; edges and corners resize the window (with a minimum size clamp), and dragging a maximized window cleanly restores it and keeps moving with the cursor.
+* **Automatic scaling.** The base 1120×774 logical-point layout scales to fit the primary monitor work area (zoom 0.65×–1.5×, DPI-aware), so the window and all elements fit entirely on 1365×769, 1366×768, 1600×900, 1920×1080, 2560×1440, 3440×1440, 4K, and HiDPI screens.
+* **Mouse wheel scrolling.** The wheel scrolls the active tab (My Library, Designer, Settings) even when the cursor is over the sidebar or the top bar; built-in egui scrolling and the fallback manual scroll offset work together.
 
-### ⚙️ Настройки и обновления
+### ⚙️ Settings and updates
 
-* **Тема, язык и горячие клавиши.** Тёмная/светлая тема, английский/русский язык, глобальные клавиши по умолчанию: F8 (показать/скрыть оверлей), F9 (следующий пресет). Переназначение — в разделе Settings → Hotkeys; там же задаётся шаг смещения прицела стрелками (стрелки работают вне режима Borderless Windowed).
-* **Проверка обновлений** через GitHub Releases (WinHTTP/HTTPS): включается в настройках, ошибки сети не ломают приложение.
-* **Режим Borderless Windowed** (включён по умолчанию): прицел всегда в центре, пользовательское смещение из Designer игнорируется.
+* **Theme, language, and hotkeys.** Dark/light theme, English/Russian language, default global hotkeys: F8 (show/hide overlay), F9 (next preset). Rebind in Settings → Hotkeys; the same section sets the crosshair nudge step for arrow keys (arrow keys work outside Borderless Windowed mode).
+* **Update check** via GitHub Releases (WinHTTP/HTTPS): enabled in settings; network errors do not break the app.
+* **Borderless Windowed mode** (enabled by default): the crosshair is always centered, and the custom offset from Designer is ignored.
 
 ---
 
 <a id="screenshots"></a>
-## 📸 Скриншоты
+## 📸 Screenshots
 
-| My Library · тёмная тема | My Library · светлая тема |
+| My Library · dark theme | My Library · light theme |
 |:---:|:---:|
-| ![My Library — тёмная тема](docs/screenshots/library-dark.png) | ![My Library — светлая тема](docs/screenshots/library-light.png) |
-| **Designer** · тёмная тема | **Designer** · светлая тема |
-| ![Designer — тёмная тема](docs/screenshots/designer-dark.png) | ![Designer — светлая тема](docs/screenshots/designer-light.png) |
+| ![My Library — dark theme](docs/screenshots/library-dark.png) | ![My Library — light theme](docs/screenshots/library-light.png) |
+| **Designer** · dark theme | **Designer** · light theme |
+| ![Designer — dark theme](docs/screenshots/designer-dark.png) | ![Designer — light theme](docs/screenshots/designer-light.png) |
 
 ---
 
 <a id="install"></a>
-## 📦 Установка
+## 📦 Installation
 
-Запустите `OverHUD-Setup-1.1.1.exe`:
+Run `OverHUD-Setup-1.1.1.exe`:
 
-* папка установки по умолчанию — `%LOCALAPPDATA%\Programs\OverHUD`;
-* создаются ярлыки в меню «Пуск» и на рабочем столе;
-* в реестр (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD`) пишется запись для удаления через «Приложения и возможности»;
-* `uninstall.exe` в папке установки удаляет программу, ярлыки и запись реестра (настройки в `%APPDATA%\crosshair-overlay` остаются);
-* при обновлении поверх запущенной версии установщик сам закрывает старую копию.
+* the default installation folder is `%LOCALAPPDATA%\Programs\OverHUD`;
+* Start menu and desktop shortcuts are created;
+* an entry is written to the registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD`) for uninstalling via “Apps & features”;
+* `uninstall.exe` in the installation folder removes the app, shortcuts, and registry entry (settings in `%APPDATA%\crosshair-overlay` remain);
+* when upgrading over a running version, the installer closes the old copy automatically.
 
-При первом запуске открывается окно настроек; при следующих запусках приложение остаётся в трее. Открыть окно можно из меню значка в трее или повторным запуском `overhud.exe`.
+On first launch the settings window opens; on later launches the app stays in the tray. You can open the window from the tray icon menu or by launching `overhud.exe` again.
 
-### Сборка установщика
+### Building the installer
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build-setup.ps1
 ```
 
-Скрипт выполняет `cargo build --release --offline`, копирует `overhud.exe` в `installer\payload\`, компилирует `installer\Setup.cs` компилятором C# из .NET Framework 4.x (`csc.exe`, есть в Windows 10/11) и встраивает exe ресурсом. Результат — `dist\OverHUD-Setup-1.1.1.exe` и обновлённый `OverHUD.exe` в корне проекта.
+The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is `dist\OverHUD-Setup-1.1.1.exe` and an updated `OverHUD.exe` in the project root.
 
 ---
 
 <a id="build"></a>
-## 🛠 Сборка и запуск из исходников
+## 🛠 Building and running from source
 
-Требуется Windows 10/11, Rust (toolchain `stable-x86_64-pc-windows-gnu`, см. `rust-toolchain.toml`) и MinGW-w64 в `C:\Users\Public\mingw\mingw64`.
+Requires Windows 10/11, Rust (toolchain `stable-x86_64-pc-windows-gnu`, see `rust-toolchain.toml`), and MinGW-w64 at `C:\Users\Public\mingw\mingw64`.
 
 ```powershell
 cargo run --offline
 cargo test --offline
 ```
 
-Релизная сборка:
+Release build:
 
 ```powershell
 cargo build --release --offline
 ```
 
-Готовый exe: `C:\Users\Public\crosshair-overlay-target\x86_64-pc-windows-gnu\release\overhud.exe` (каталог задан в `.cargo/config.toml`). Собирается только x64.
+The resulting exe is `C:\Users\Public\crosshair-overlay-target\x86_64-pc-windows-gnu\release\overhud.exe` (the directory is set in `.cargo/config.toml`). Only x64 is built.
 
-### Особенности сборочного окружения
+### Build environment notes
 
-* `target-dir` вынесен в ASCII-путь `C:/Users/Public/crosshair-overlay-target`: MinGW-линкер не умеет писать объектные файлы в путь с кириллицей.
-* `.cargo/rustc-wrapper.exe` (исходник `rustc-wrapper.c`) — обёртка для rustc: добавляет `C:\Users\Public\mingw\mingw64\bin` в `PATH` дочернего процесса. Без неё rustc не находит `dlltool.exe` для raw-dylib зависимостей (`windows-sys`, `libloading` и др.) в чистой среде. Сделана на C, а не `.cmd`, потому что командная строка rustc длиннее лимита `cmd.exe` (8191 символ).
-* `vendor/pollster` — исходник pollster 0.4.0, подключённый через `[patch.crates-io]` как версия 0.3.0: в офлайн-кэше не было 0.3.0, а `eframe` с фичей `wgpu` требует именно её.
-* `Cargo.toml`: `eframe` собирается с фичами `glow` и `wgpu`, чтобы окно настроек могло работать и через DX12, и через OpenGL.
+* `target-dir` is moved to the ASCII path `C:/Users/Public/crosshair-overlay-target`: the MinGW linker cannot write object files to a path containing Cyrillic characters.
+* `.cargo/rustc-wrapper.exe` (source in `rustc-wrapper.c`) is a wrapper for rustc: it adds `C:\Users\Public\mingw\mingw64\bin` to the child process `PATH`. Without it, rustc cannot find `dlltool.exe` for raw-dylib dependencies (`windows-sys`, `libloading`, etc.) in a clean environment. It is written in C rather than `.cmd` because the rustc command line exceeds the `cmd.exe` limit (8191 characters).
+* `vendor/pollster` is pollster 0.4.0 source wired through `[patch.crates-io]` as version 0.3.0: the offline cache did not have 0.3.0, while `eframe` with the `wgpu` feature requires exactly that version.
+* `Cargo.toml`: `eframe` is built with both `glow` and `wgpu` features so the settings window can work over DX12 and OpenGL.
 
 ---
 
 <a id="ui"></a>
-## 🖥 Интерфейс
+## 🖥 Interface
 
-Окно настроек имеет собственный заголовок и адаптивный интерфейс: базовый макет 1120×774 логических точек (включая полосу заголовка) автоматически масштабируется под рабочую область основного монитора в диапазоне 0.65×–1.5× с учётом DPI, поэтому целиком помещается на 1365×769, 1366×768, 1600×900, 1920×1080 и 3440×1440. Минимальный размер окна — 360×480 логических точек. Окно центрируется в рабочей области и состоит из четырёх зон:
+The settings window has a custom title bar and an adaptive interface: the base 1120×774 logical-point layout (including the title bar) automatically scales to fit the primary monitor work area within 0.65×–1.5×, DPI-aware, so it fits entirely on 1365×769, 1366×768, 1600×900, 1920×1080, and 3440×1440. The minimum window size is 360×480 logical points. The window is centered in the work area and consists of four zones:
 
-| Зона | Что внутри |
+| Zone | Contents |
 |---|---|
-| Заголовок | логотип, название и версия OverHUD слева; перетаскивание за фон, двойной клик — развернуть/восстановить; кнопки «свернуть», «развернуть/восстановить» и «закрыть в трей» справа |
-| Левый рельс | логотип OverHUD, вкладки My Library / Designer / Settings, версия внизу |
-| Верхняя панель | логотип и подпись OverHUD слева, капсула «OVERLAY» с тумблером по центру, действия текущей вкладки справа |
-| Центр | содержимое выбранной вкладки с плавной прокруткой |
+| Title bar | OverHUD logo, name, and version on the left; drag by the background, double-click to maximize/restore; minimize, maximize/restore, and close-to-tray buttons on the right |
+| Left rail | OverHUD logo, My Library / Designer / Settings tabs, version at the bottom |
+| Top bar | OverHUD logo and caption on the left, “OVERLAY” pill with a toggle in the center, current tab actions on the right |
+| Center | content of the selected tab with smooth scrolling |
 
-На узких окнах верхняя панель перестраивается компактно, а на очень узких остаётся только значок логотипа. В тёмной теме фон — глубокий сине-чёрный с мягкими синими свечениями, карточки — тёмное стекло; в светлой — светлый фарфоровый фон, белые карточки с мягкой тенью и тёмный контрастный акцент.
+In narrow windows the top bar rearranges into a compact form, and in very narrow ones only the logo icon remains. In the dark theme the background is deep blue-black with soft blue glows and cards are dark glass; in the light theme there is a light porcelain background, white cards with soft shadows, and a dark contrasting accent.
 
 ### My Library
 
-Сетка карточек (1–4 колонки в зависимости от ширины): превью (тот же рендер, что у оверлея), название, дата, состав слоёв, прозрачность и яркость, кнопки **Use** / **Edit** / **Export** / **Delete**. **Use** применяет пресет к оверлею и включает его, **Edit** загружает в Designer и сразу применяет, **Export** открывает окно с JSON для копирования, **Delete** удаляет. Активный пресет обведён акцентом и помечен «ACTIVE». Пустая библиотека показывает карточку с предложением открыть Designer.
+A grid of cards (1–4 columns depending on width): preview (the same renderer as the overlay), name, date, layer summary, opacity and brightness, and **Use** / **Edit** / **Export** / **Delete** buttons. **Use** applies the preset to the overlay and enables it, **Edit** loads it into Designer and applies it immediately, **Export** opens a window with JSON to copy, and **Delete** removes it. The active preset is outlined with the accent color and marked “ACTIVE”. An empty library shows a card suggesting to open Designer.
 
 ### Designer
 
-Слева — живое превью (масштаб подбирается автоматически, подпись показывает текущий zoom и состояние Idle/Shot), справа — карточка параметров с переключателем **Simple / Extended**.
+On the left is a live preview (the scale is chosen automatically, and the caption shows the current zoom and Idle/Shot state); on the right is the parameters card with a **Simple / Extended** switch.
 
-* Simple режим: чипы формы (Cross / T-Cross / Dot / Ring / Art), ползунки длины/толщины/зазора (в у.е.), цвет (палитра + пикер), прозрачность 0–100 %, яркость 50–300 %, обводка (цвет, толщина), точка в центре. При выборе Art рядом появляется редактор пиксель-арта 32×32.
-* Extended режим: секции «Cross» (толщина, зазор, 4 луча с галочками и длинами, скруглённые концы, цвет), «Dot», «Ring», «Pixel art (raster)» (размер пикселя, цвет, редактор 32×32), «Position» (смещение X/Y, поворот), обводка.
-* Верхняя панель: **Save to Library**, **Reset**, **Copy**.
-* Любое изменение сразу отправляется в оверлей; если изменённый прицел перестал совпадать с активным пресетом, метка «ACTIVE» снимается.
+* Simple mode: shape chips (Cross / T-Cross / Dot / Ring / Art), length/thickness/gap sliders (in u), color (palette + picker), opacity 0–100 %, brightness 50–300 %, outline (color, thickness), center dot. When Art is selected, a 32×32 pixel-art editor appears next to it.
+* Extended mode: “Cross” section (thickness, gap, 4 arms with checkboxes and lengths, rounded caps, color), “Dot”, “Ring”, “Pixel art (raster)” (pixel size, color, 32×32 editor), “Position” (X/Y offset, rotation), outline.
+* Top bar: **Save to Library**, **Reset**, **Copy**.
+* Every change is sent to the overlay immediately; if the modified crosshair no longer matches the active preset, the “ACTIVE” mark is removed.
 
 ### Settings
 
-<img src="docs/screenshots/settings-light.png" alt="Settings — светлая тема" width="720">
+<img src="docs/screenshots/settings-light.png" alt="Settings — light theme" width="720">
 
-* «Game mode» — переключатель Borderless Windowed (рекомендуется): пишется в `config.json` и сразу применяется.
-* «Scaling & resolution» — размер основного монитора и текущий коэффициент `1 unit = N px`.
-* «Theme and language» — Light / Dark и English / Русский.
-* «Hotkeys» — назначение клавиш Hide/show overlay и Next preset, а также шаг смещения прицела стрелками (вне Borderless Windowed).
-* «Overlay» — информация о рендере, «Updates» — проверка обновлений через GitHub Releases, «Reset all settings» — сброс прицела и параметров оверлея к значениям по умолчанию (библиотека не затрагивается).
+* “Game mode” — Borderless Windowed switch (recommended): written to `config.json` and applied immediately.
+* “Scaling & resolution” — primary monitor size and current `1 unit = N px` factor.
+* “Theme and language” — Light / Dark and English / Russian.
+* “Hotkeys” — key assignment for Hide / show overlay and Next preset, plus the crosshair nudge step for arrow keys (outside Borderless Windowed).
+* “Overlay” — renderer information, “Updates” — update check via GitHub Releases, “Reset all settings” — resets the crosshair and overlay options to defaults (the library is not affected).
 
-**Импорт параметров** открывается кнопкой **Insert** в My Library:
+**Import parameters** opens via the **Insert** button in My Library:
 
-<img src="docs/screenshots/import-dialog-light.png" alt="Импорт параметров — светлая тема" width="720">
+<img src="docs/screenshots/import-dialog-light.png" alt="Import parameters — light theme" width="720">
 
 ---
 
 <a id="units"></a>
-## 📐 Единицы измерения
+## 📐 Units of measurement
 
-Все размеры в `config.json`, `crosshairs.json`, редакторе и копируемом JSON хранятся в **условных единицах (у.е.)**:
+All sizes in `config.json`, `crosshairs.json`, the editor, and copied JSON are stored in **arbitrary units (u)**:
 
 ```
-масштаб (px на у.е.) = высота_экрана_px / 1080
+scale (px per u) = screen_height_px / 1080
 ```
 
-| Разрешение | Масштаб | Толщина 2 у.е. |
+| Resolution | Scale | Thickness 2 u |
 |---|---|---|
 | 1280×720 | 0.667 | 1.33 px |
 | 1366×768 | 0.711 | 1.42 px |
@@ -192,19 +192,19 @@ cargo build --release --offline
 | 3840×2160 | 2.0 | 4 px |
 | 3440×1440 | 1.333 | 2.67 px |
 
-Смещение и поворот тоже задаются в у.е. и градусах. В режиме Borderless Windowed смещение не применяется (прицел всегда в центре монитора).
+Offset and rotation are also specified in u and degrees. In Borderless Windowed mode the offset is not applied (the crosshair is always at the center of the monitor).
 
 ---
 
 <a id="files"></a>
-## 📁 Файлы настроек
+## 📁 Settings files
 
 ```
-%APPDATA%\crosshair-overlay\config.json      — профили прицела, тема, язык, горячие клавиши, флаги запуска
-%APPDATA%\crosshair-overlay\crosshairs.json  — библиотека пресетов
+%APPDATA%\crosshair-overlay\config.json      — crosshair profiles, theme, language, hotkeys, startup flags
+%APPDATA%\crosshair-overlay\crosshairs.json  — preset library
 ```
 
-`config.json` (недостающие поля получают значения по умолчанию):
+`config.json` (missing fields get their default values):
 
 ```json
 {
@@ -243,143 +243,143 @@ cargo build --release --offline
 }
 ```
 
-* `opacity` — глобальная прозрачность `0..255`;
-* `brightness` — яркость в процентах, `50..300`; 100 — цвет не меняется, меньше — темнее, больше — светлее; к обводке не применяется;
-* `cross.shape` — `"cross"` или `"t"` (Т-крест); `dot` — `{ "radius", "color" }`; `ring` — `{ "radius", "thickness", "color" }`; `art` — `{ "rows": [32 × u32], "color": [r,g,b,a], "pixel_size": 1.0 }`; `color` — RGBA;
-* `first_run_complete` — `false` только при самом первом запуске (окно открывается сразу); после него повторные запуски стартуют в трее;
+* `opacity` — global opacity `0..255`;
+* `brightness` — brightness in percent, `50..300`; 100 means the color is unchanged, lower is darker, higher is lighter; not applied to the outline;
+* `cross.shape` — `"cross"` or `"t"` (T-cross); `dot` — `{ "radius", "color" }`; `ring` — `{ "radius", "thickness", "color" }`; `art` — `{ "rows": [32 × u32], "color": [r,g,b,a], "pixel_size": 1.0 }`; `color` — RGBA;
+* `first_run_complete` — `false` only on the very first launch (the window opens immediately); after that, subsequent launches start in the tray;
 * `theme` — `"dark"` / `"light"`, `language` — `"english"` / `"russian"`.
 
-`crosshairs.json` — JSON-массив:
+`crosshairs.json` — a JSON array:
 
 ```json
 [
   {
     "name": "Neon Cross",
     "created": "2026-12-24",
-    "crosshair": { "...": "полный Crosshair, как в config.json" }
+    "crosshair": { "...": "complete Crosshair, same as in config.json" }
   }
 ]
 ```
 
-При первом запуске создаётся пустой массив. Старые записи без `crosshair` (плоский формат `kind/thickness/gap/length/...`) читаются и конвертируются; битые или нулевые размеры заменяются безопасными значениями. Стартовые примеры из первых версий (`Neon Cross`, `Neon Fang`, `Tiny Dot`, `Frost Ring`, `Tactical T`) при загрузке удаляются, пользовательские пресеты не затрагиваются.
+On first run an empty array is created. Old entries without `crosshair` (the flat `kind/thickness/gap/length/...` format) are read and converted; broken or zero sizes are replaced with safe values. Starter samples from early versions (`Neon Cross`, `Neon Fang`, `Tiny Dot`, `Frost Ring`, `Tactical T`) are removed on load; user presets are not affected.
 
-При выходе приложения текущий прицел сохраняется в активный профиль `config.json` (включая видимость оверлея).
+When the app exits, the current crosshair is saved to the active profile in `config.json` (including overlay visibility).
 
-### Как поменять параметры без UI
+### Changing parameters without the UI
 
-1. Закройте приложение.
-2. Откройте `%APPDATA%\crosshair-overlay\config.json` (или `crosshairs.json`).
-3. Измените нужные поля прицела (размеры — в у.е., цвета — RGBA).
-4. Запустите приложение снова.
+1. Close the app.
+2. Open `%APPDATA%\crosshair-overlay\config.json` (or `crosshairs.json`).
+3. Edit the required crosshair fields (sizes are in u, colors are RGBA).
+4. Launch the app again.
 
 ---
 
 <a id="copy-paste"></a>
-## 📋 Копирование и вставка параметров
+## 📋 Copying and pasting parameters
 
-* **Copy** (в шапке Designer) — в буфер обмена попадает только JSON параметров прицела:
+* **Copy** (in the Designer header) — only the crosshair parameters JSON is placed into the clipboard:
 
   ```json
   {"format":"crosshair-overlay","version":1,"crosshair":{…}}
   ```
 
-  Если буфер недоступен, открывается окно «Export crosshair» с текстом для ручного копирования.
-* **Insert** (в шапке My Library) — открывает окно импорта. Принимаются:
-  * JSON из буфера (кнопка «Paste from clipboard» или Ctrl+V в поле);
-  * «голый» объект `Crosshair`;
-  * старый плоский пресет (`kind`, `thickness`, `gap`, `length`, `color`…);
-  * старые ссылки Share (`https://…/?d=<base64>`) и просто base64-код.
-* После импорта настройки сразу применяются к оверлею и открываются в Designer.
+  If the clipboard is unavailable, the “Export crosshair” window opens with text for manual copying.
+* **Insert** (in the My Library header) — opens the import window. It accepts:
+  * JSON from the clipboard (“Paste from clipboard” button or Ctrl+V in the field);
+  * a bare `Crosshair` object;
+  * an old flat preset (`kind`, `thickness`, `gap`, `length`, `color`…);
+  * old Share links (`https://…/?d=<base64>`) and plain base64 code.
+* After import, the settings are applied to the overlay immediately and opened in Designer.
 
 ---
 
 <a id="project"></a>
-## 🧩 Устройство проекта
+## 🧩 Project layout
 
 ```
 crosshair-overlay/
 ├── Cargo.toml, Cargo.lock, rust-toolchain.toml, .gitignore
 ├── .cargo/
-│   ├── config.toml           # ASCII target-dir, gcc-линкер, rustc-wrapper
-│   ├── rustc-wrapper.c       # исходник обёртки rustc (добавляет MinGW в PATH)
-│   └── rustc-wrapper.exe     # собранная обёртка (gcc -O2 -municode)
-├── vendor/pollster/          # pollster 0.4.0 как 0.3.0 для офлайн-сборки
-├── assets/                   # логотип (logo.png, logo.ico, logo.rgba)
-├── docs/screenshots/         # скриншоты интерфейса для README
+│   ├── config.toml           # ASCII target-dir, gcc linker, rustc-wrapper
+│   ├── rustc-wrapper.c       # rustc wrapper source (adds MinGW to PATH)
+│   └── rustc-wrapper.exe     # compiled wrapper (gcc -O2 -municode)
+├── vendor/pollster/          # pollster 0.4.0 as 0.3.0 for offline builds
+├── assets/                   # logo (logo.png, logo.ico, logo.rgba)
+├── docs/screenshots/         # UI screenshots for README
 ├── src/
-│   ├── main.rs               # запуск оверлея + окно настроек, wgpu → glow fallback, трей
-│   ├── crosshair.rs          # модель, единицы, sanitize, рендер tiny-skia + суперсэмплинг
-│   ├── config.rs             # AppConfig: профили, тема, язык, горячие клавиши, миграция
-│   ├── overlay.rs            # WinAPI: маленькое layered-окно в центре, DIB, F8–F9, раскладка
-│   ├── tray.rs               # значок в трее, меню, один экземпляр, пробуждение окна
-│   ├── theme.rs              # палитры тёмной и светлой тем
-│   ├── i18n.rs               # английский и русский тексты
-│   ├── update.rs             # проверка обновлений через GitHub Releases (WinHTTP)
-│   └── settings_ui.rs        # egui-интерфейс: библиотека, Designer, Settings, темы
+│   ├── main.rs               # overlay + settings window startup, wgpu → glow fallback, tray
+│   ├── crosshair.rs          # model, units, sanitize, tiny-skia render + supersampling
+│   ├── config.rs             # AppConfig: profiles, theme, language, hotkeys, migration
+│   ├── overlay.rs            # WinAPI: small centered layered window, DIB, F8–F9, layout
+│   ├── tray.rs               # tray icon, menu, single instance, window wake-up
+│   ├── theme.rs              # dark and light theme palettes
+│   ├── i18n.rs               # English and Russian strings
+│   ├── update.rs             # update check via GitHub Releases (WinHTTP)
+│   └── settings_ui.rs        # egui UI: library, Designer, Settings, themes
 ├── installer/
-│   └── Setup.cs              # установщик/деинсталлятор на C# (WinForms, .NET Framework 4.x)
-├── build-setup.ps1           # release-сборка + сборка setup (payload и dist создаются скриптом)
+│   └── Setup.cs              # C# installer/uninstaller (WinForms, .NET Framework 4.x)
+├── build-setup.ps1           # release build + setup build (payload and dist created by the script)
 ├── LICENSE                   # PolyForm Noncommercial License 1.0.0
 └── README.md
 ```
 
-### Потоки и обмен данными
+### Threads and data flow
 
-1. `main` включает per-monitor DPI awareness v2, обеспечивает единственный экземпляр (и пробуждение уже открытого окна), загружает `config.json`, создаёт `Arc<Mutex<OverlaySettings>>` и `crossbeam_channel`, запускает поток оверлея, поток трея и окно настроек.
-2. Поток оверлея создаёт класс окна, маленькое layered-окно (сторона зависит от размера прицела, всегда чётная, минимум 64 px), DIB-секцию, регистрирует горячие клавиши и входит в `GetMessageW`-цикл.
-3. Поток-«насос» читает канал, обновляет общее состояние и посылает `WM_APP + 1`.
-4. Поток оверлея по сигналу пересчитывает раскладку под текущий монитор (`GetMonitorInfoW`), при необходимости пересоздаёт GDI-ресурсы и pixmap, рисует прицел через `Crosshair::draw_at` (суперсэмплинг ограниченного участка), конвертирует RGBA → BGRA и вызывает `UpdateLayeredWindow`. Затем окно ставится поверх всех (`HWND_TOPMOST`) без активации.
-5. Окно egui (wgpu/DX12, при ошибке — перезапуск с glow) при каждом изменении в Designer шлёт настройки в канал; превью рисуется тем же `draw_at` в текстуру egui (кэшируется по хэшу состояния). Обе фоновые текстуры тем загружаются заранее, поэтому переключение темы не пересоздаёт текстуры.
-6. Поток трея держит иконку и меню, применяет быстрые действия к общему состоянию и умеет показать/спрятать главное окно.
-7. Кнопка закрытия в собственном заголовке прячет окно в трей (настройки при этом сохраняются), а выход выполняется через меню трея; тогда `on_exit` сохраняет активный профиль в `config.json`, и приложение завершается.
+1. `main` enables per-monitor DPI awareness v2, enforces a single instance (and wakes the already running window), loads `config.json`, creates `Arc<Mutex<OverlaySettings>>` and `crossbeam_channel`, and starts the overlay thread, the tray thread, and the settings window.
+2. The overlay thread creates the window class, a small layered window (its side depends on the crosshair size, is always even, minimum 64 px), a DIB section, registers hotkeys, and enters the `GetMessageW` loop.
+3. The “pump” thread reads the channel, updates the shared state, and sends `WM_APP + 1`.
+4. On signal, the overlay thread recalculates the layout for the current monitor (`GetMonitorInfoW`), recreates GDI resources and the pixmap if needed, draws the crosshair via `Crosshair::draw_at` (supersampling a bounded region), converts RGBA → BGRA, and calls `UpdateLayeredWindow`. Then the window is placed above all others (`HWND_TOPMOST`) without activation.
+5. The egui window (wgpu/DX12, restarted with glow on error) sends settings to the channel on every Designer change; the preview is drawn with the same `draw_at` into an egui texture (cached by state hash). Both theme background textures are preloaded, so switching themes does not recreate textures.
+6. The tray thread owns the icon and menu, applies quick actions to the shared state, and can show/hide the main window.
+7. The close button in the custom title bar hides the window to the tray (settings are still saved), while exiting is done through the tray menu; `on_exit` then saves the active profile to `config.json` and the app terminates.
 
 ### RAII
 
-Все WinAPI-ресурсы обёрнуты в типы с `Drop`: `WindowHandle` (`DestroyWindow` с обнулением `GWLP_USERDATA`), `ClassRegistration` (`UnregisterClassW`), `HotkeyGuard` (`UnregisterHotKey`), `GdiResources` (возврат старого объекта, `DeleteObject`, `DeleteDC`, `ReleaseDC`).
+All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`DestroyWindow` with `GWLP_USERDATA` cleared), `ClassRegistration` (`UnregisterClassW`), `HotkeyGuard` (`UnregisterHotKey`), `GdiResources` (restoring the old object, `DeleteObject`, `DeleteDC`, `ReleaseDC`).
 
 ---
 
 <a id="tests"></a>
-## 🧪 Тесты
+## 🧪 Tests
 
-`cargo test --offline` — **67 тестов**:
+`cargo test --offline` — **67 tests**:
 
-* рендер и центрирование: центр масс непрозрачных пикселей совпадает с центром для 1920×1080, 1366×768, 1280×720, 2560×1440, 3840×2160, 1365×769, 1600×900, 3440×1440, 1024×768, 800×600 и для нечётной толщины 1 у.е.;
-* автомасштабирование окна настроек: макет целиком помещается в рабочую область на 1365×769, 1366×768, 1600×900, 1920×1080, 2560×1440, 3440×1440 и 3840×2160, при DPI 125–200 %, а на крошечных и огромных экранах zoom ограничивается 0.65×–1.5×;
-* ползунки: форматирование чисел без принудительных нулей справа (Extended — до 4 знаков после запятой, Simple — до 1 знака);
-* Т-крест: ориентация перекладины и ножки, отличие от перевёрнутого «⊥»;
-* раскладка окна оверлея: глобальный центр прицела = центр монитора на всех разрешениях, чётная сторона окна, ненулевое начало координат монитора, смещение, ограничение размера;
-* яркость, зазор, независимые длины лучей, скруглённые концы, обводка;
-* пиксель-арт: симметрия, сериализация, старый `art` без `pixel_size`;
-* импорт/экспорт: копируемый JSON не содержит ссылок/имён/дат, читаются «голый» Crosshair, старые ссылки Share, старые пресеты;
-* библиотека: новый формат, чтение старого плоского формата, битые цвета/типы, пустая стартовая библиотека;
-* конфиг: миграция старого одиночного прицела, значения по умолчанию;
-* трей: быстрые действия (видимость, следующий пресет), имя активного прицела, запрос выхода.
+* rendering and centering: the center of mass of opaque pixels coincides with the center for 1920×1080, 1366×768, 1280×720, 2560×1440, 3840×2160, 1365×769, 1600×900, 3440×1440, 1024×768, 800×600, and for odd thickness 1 u;
+* settings window auto-scaling: the layout fits entirely in the work area on 1365×769, 1366×768, 1600×900, 1920×1080, 2560×1440, 3440×1440, and 3840×2160, at 125–200 % DPI, and zoom is clamped to 0.65×–1.5× on tiny and huge screens;
+* sliders: number formatting without forced trailing zeros (Extended up to 4 decimal places, Simple up to 1);
+* T-cross: bar and stem orientation, difference from upside-down “⊥”;
+* overlay window layout: global crosshair center = monitor center at all resolutions, even window side, non-zero monitor origin, offset, size clamp;
+* brightness, gap, independent arm lengths, rounded caps, outline;
+* pixel art: symmetry, serialization, old `art` without `pixel_size`;
+* import/export: copied JSON contains no links/names/dates; bare `Crosshair`, old Share links, and old presets are read;
+* library: new format, reading the old flat format, broken colors/types, empty starter library;
+* config: migration of the old single crosshair, defaults;
+* tray: quick actions (visibility, next preset), active crosshair name, exit request.
 
 ---
 
 <a id="limits"></a>
-## ⚠️ Ограничения и предупреждения
+## ⚠️ Limitations and warnings
 
-* **Exclusive fullscreen не поддерживается.** В полноэкранном эксклюзивном режиме игра забирает вывод себе — используйте borderless / windowed fullscreen.
-* **Античит-риск.** Оверлей не внедряется в игру и не трогает её память, но любое стороннее ПО может нарушать правила игры. Используйте на свой риск.
-* Оверлей центрируется по **основному монитору**. На мультимониторных конфигурациях крест будет в центре primary-монитора, а не там, где находится игра.
-* Некоторые игры/оверлеи (Discord, NVIDIA, MSI Afterburner) тоже используют topmost и могут перекрывать крест.
-* Окно настроек — обычное окно и может оказаться под игрой, если игра сама использует topmost; переключитесь через Alt+Tab, меню трея или нажмите F8.
-* В режиме Borderless Windowed смещение из Designer игнорируется — это сделано намеренно, чтобы прицел всегда был точно в центре.
+* **Exclusive fullscreen is not supported.** In exclusive fullscreen the game takes over output — use borderless / windowed fullscreen.
+* **Anti-cheat risk.** The overlay does not inject into the game or touch its memory, but any third-party software may violate the game's rules. Use at your own risk.
+* The overlay is centered on the **primary monitor**. In multi-monitor setups the crosshair will be at the center of the primary monitor, not where the game is.
+* Some games/overlays (Discord, NVIDIA, MSI Afterburner) also use topmost and may cover the crosshair.
+* The settings window is a regular window and may end up behind the game if the game itself uses topmost; switch via Alt+Tab, the tray menu, or press F8.
+* In Borderless Windowed mode the offset from Designer is ignored — this is intentional so the crosshair is always exactly centered.
 
 ---
 
 <a id="license"></a>
-## 📄 Лицензия
+## 📄 License
 
-Проект распространяется под лицензией **[PolyForm Noncommercial License 1.0.0](LICENSE)** (`Required Notice: Copyright (c) 2026 OverHUD contributors`).
+The project is distributed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** (`Required Notice: Copyright (c) 2026 OverHUD contributors`).
 
 | | |
 |---|---|
-| ✅ **Можно** | использовать бесплатно в личных, учебных, хобби-проектах, для исследований, в благотворительных, образовательных, медицинских, экологических, государственных и других некоммерческих целях; изменять и распространять копии и производные работы |
-| ❌ **Нельзя** | использовать в коммерческих целях (продажа, встраивание в коммерческие продукты, платные услуги) без отдельного разрешения правообладателя |
-| 📎 **Условия** | при передаче копий или изменений прикладывайте текст лицензии (или ссылку на него) и строку `Required Notice` |
-| 🚫 **Гарантии** | ПО предоставляется «как есть», без каких-либо гарантий и ответственности автора |
+| ✅ **Allowed** | free use in personal, educational, hobby, research, charitable, educational, medical, environmental, government, and other noncommercial purposes; modify and distribute copies and derivative works |
+| ❌ **Not allowed** | commercial use (sale, embedding in commercial products, paid services) without separate permission from the copyright holder |
+| 📎 **Conditions** | when sharing copies or changes, include the license text (or a link to it) and the `Required Notice` line |
+| 🚫 **Warranty** | the software is provided “as is”, without any warranties or liability from the author |
 
-Полный текст условий — в файле [`LICENSE`](LICENSE).
+The full terms are in the [`LICENSE`](LICENSE) file.

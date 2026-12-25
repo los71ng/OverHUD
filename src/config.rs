@@ -1,9 +1,9 @@
-//! Загрузка и сохранение настроек OverHUD в `%APPDATA%\crosshair-overlay\config.json`.
+//! Loading and saving OverHUD settings in `%APPDATA%\crosshair-overlay\config.json`.
 //!
-//! В файле хранится [`AppConfig`] — набор именованных профилей, имя активного
-//! профиля, режим игры, язык, тема, горячие клавиши и параметры проверки
-//! обновлений. Старый формат (один `Crosshair` без обёртки) по-прежнему
-//! читается: при загрузке он автоматически превращается в профиль `Default`.
+//! The file stores [`AppConfig`] — a set of named profiles, the active profile
+//! name, game mode, language, theme, hotkeys, and update check settings.
+//! The old format (a single `Crosshair` without a wrapper) is still read:
+//! on load it is automatically converted into the `Default` profile.
 
 use crate::crosshair::Crosshair;
 use crate::i18n::Language;
@@ -15,12 +15,12 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-/// Имя профиля, который создаётся при первом запуске и при миграции.
+/// Name of the profile created on first launch and during migration.
 pub const DEFAULT_PROFILE: &str = "Default";
 
-/// Режим Borderless Windowed включён по умолчанию: он рекомендуется для
-/// корректной работы оверлея. Используется и как `serde(default)` для старых
-/// `config.json`, где поля ещё не было.
+/// Borderless Windowed mode is enabled by default: it is recommended for
+/// correct overlay operation. Also used as `serde(default)` for old
+/// `config.json` files where the field did not exist yet.
 fn default_borderless_windowed() -> bool {
     true
 }
@@ -41,19 +41,19 @@ fn default_nudge_step() -> f32 {
     1.0
 }
 
-/// Горячие клавиши оверлея и шаг сдвига стрелками.
+/// Overlay hotkeys and arrow-key nudge step.
 ///
-/// Клавиши хранятся именами (`F8`, `Left`, `A`, `Space`, …), чтобы их было
-/// удобно читать в `config.json` и выбирать в интерфейсе.
+/// Keys are stored as names (`F8`, `Left`, `A`, `Space`, …) so they are
+/// easy to read in `config.json` and select in the interface.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HotkeyCfg {
-    /// Показать / скрыть оверлей.
+    /// Show / hide the overlay.
     #[serde(default = "default_hotkey_toggle")]
     pub toggle_visible: String,
-    /// Переключить пресет на следующий из библиотеки.
+    /// Switch to the next preset from the library.
     #[serde(default = "default_hotkey_cycle")]
     pub cycle_preset: String,
-    /// Шаг сдвига стрелками в условных единицах.
+    /// Arrow-key nudge step in arbitrary units.
     #[serde(default = "default_nudge_step")]
     pub nudge_step: f32,
 }
@@ -69,8 +69,8 @@ impl Default for HotkeyCfg {
 }
 
 impl HotkeyCfg {
-    /// Приводит значения к допустимым: неизвестные клавиши заменяются
-    /// значениями по умолчанию, шаг сдвига ограничивается.
+    /// Normalizes values to valid ones: unknown keys are replaced with
+    /// defaults, and the nudge step is clamped.
     pub fn normalize(&mut self) {
         let defaults = Self::default();
         if vk_code(&self.toggle_visible).is_none() {
@@ -87,7 +87,7 @@ impl HotkeyCfg {
     }
 }
 
-/// Имя клавиши (`F8`, `Left`, `K`, `Space`, …) → виртуальный код WinAPI (VK).
+/// Key name (`F8`, `Left`, `K`, `Space`, …) → WinAPI virtual key code (VK).
 pub fn vk_code(name: &str) -> Option<u32> {
     let name = name.trim();
     if name.is_empty() {
@@ -130,7 +130,7 @@ pub fn vk_code(name: &str) -> Option<u32> {
     Some(code)
 }
 
-/// Виртуальный код WinAPI → имя клавиши (обратное к [`vk_code`]).
+/// WinAPI virtual key code → key name (reverse of [`vk_code`]).
 #[allow(dead_code)]
 pub fn vk_name(code: u32) -> Option<&'static str> {
     match code {
@@ -220,38 +220,38 @@ pub fn vk_name(code: u32) -> Option<&'static str> {
     }
 }
 
-/// Весь файл конфигурации: профили, оформление, горячие клавиши и обновления.
+/// The whole configuration file: profiles, appearance, hotkeys, and updates.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppConfig {
-    /// Имя профиля, который был выбран при последнем выходе.
+    /// Name of the profile that was selected on the last exit.
     #[serde(default)]
     pub active_profile: String,
-    /// Все профили по именам. Имена непустые и уникальные.
+    /// All profiles by name. Names are non-empty and unique.
     #[serde(default)]
     pub profiles: HashMap<String, Crosshair>,
-    /// Режим игры Borderless Windowed: оверлей автоматически центрируется
-    /// на экране. В старых конфигах поля нет — считается включённым.
+    /// Borderless Windowed game mode: the overlay is automatically centered
+    /// on the screen. Missing in old configs — treated as enabled.
     #[serde(default = "default_borderless_windowed")]
     pub borderless_windowed: bool,
-    /// Язык интерфейса (по умолчанию английский).
+    /// Interface language (English by default).
     #[serde(default)]
     pub language: Language,
-    /// Тема оформления (по умолчанию тёмная).
+    /// Appearance theme (dark by default).
     #[serde(default)]
     pub theme: Theme,
-    /// Горячие клавиши оверлея.
+    /// Overlay hotkeys.
     #[serde(default)]
     pub hotkeys: HotkeyCfg,
-    /// Проверять обновления при запуске.
+    /// Check for updates on startup.
     #[serde(default = "default_true")]
     pub auto_update_check: bool,
-    /// Когда последний раз проверялись обновления (локальные дата и время).
+    /// When updates were last checked (local date and time).
     #[serde(default)]
     pub last_update_check: Option<String>,
-    /// Первый запуск уже состоялся: окно показывалось, а все следующие
-    /// запуски стартуют сразу в системном трее. В старых `config.json` поля
-    /// нет — считается `false`, поэтому первый запуск новой версии покажет
-    /// окно, а дальше приложение уйдёт в трей.
+    /// Whether the first launch has already happened: the window was shown, and all
+    /// subsequent launches start directly in the system tray. Missing in old
+    /// `config.json` files — treated as `false`, so the first launch of a new
+    /// version shows the window and afterwards the app stays in the tray.
     #[serde(default)]
     pub first_run_complete: bool,
 }
@@ -275,11 +275,11 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    /// Приводит конфиг в согласованное состояние после чтения или правки.
+    /// Brings the config into a consistent state after reading or editing.
     ///
-    /// Если профилей нет — создаёт `Default`. Если активного профиля нет
-    /// в списке — выбирает первый по алфавиту. Горячие клавиши проверяются
-    /// на корректность имён.
+    /// If there are no profiles — creates `Default`. If the active profile is not
+    /// in the list — picks the first one alphabetically. Hotkeys are validated
+    /// for correct names.
     pub fn normalize(&mut self) {
         if self.profiles.is_empty() {
             *self = Self::default();
@@ -294,7 +294,7 @@ impl AppConfig {
         self.hotkeys.normalize();
     }
 
-    /// Настройки активного профиля (или дефолтные, если профиль пропал).
+    /// Settings of the active profile (or defaults if the profile is missing).
     pub fn active_crosshair(&self) -> Crosshair {
         self.profiles
             .get(&self.active_profile)
@@ -303,7 +303,7 @@ impl AppConfig {
     }
 }
 
-/// Путь к файлу конфигурации.
+/// Path to the configuration file.
 pub fn config_path() -> Result<PathBuf> {
     let appdata = std::env::var("APPDATA").context(
         crate::i18n::t("the APPDATA environment variable is not set (Windows expected)"),
@@ -313,10 +313,10 @@ pub fn config_path() -> Result<PathBuf> {
         .join("config.json"))
 }
 
-/// Читает профили с диска.
+/// Reads profiles from disk.
 ///
-/// Если файла нет — создаёт конфиг по умолчанию и сразу записывает его.
-/// Старый формат (просто `Crosshair`) оборачивается в профиль `Default`.
+/// If the file does not exist — creates a default config and writes it immediately.
+/// The old format (a bare `Crosshair`) is wrapped into the `Default` profile.
 pub fn load_config() -> Result<AppConfig> {
     let path = config_path()?;
     let text = match fs::read_to_string(&path) {
@@ -337,7 +337,7 @@ pub fn load_config() -> Result<AppConfig> {
     })
 }
 
-/// Сохраняет профили на диск, создавая каталог при необходимости.
+/// Saves profiles to disk, creating the directory if necessary.
 pub fn save_config(config: &AppConfig) -> Result<()> {
     let path = config_path()?;
     if let Some(dir) = path.parent() {
@@ -353,11 +353,11 @@ pub fn save_config(config: &AppConfig) -> Result<()> {
     Ok(())
 }
 
-/// Разбирает JSON в [`AppConfig`], поддерживая старый формат.
+/// Parses JSON into [`AppConfig`], supporting the old format.
 ///
-/// Наличие ключа `profiles` однозначно указывает на новый формат. Так мы не
-/// перепутаем его со старым `Crosshair`: у того все поля необязательные, и
-/// serde мог бы молча разобрать новый файл как пустой прицел.
+/// The presence of the `profiles` key unambiguously indicates the new format.
+/// This way we cannot mistake it for the old `Crosshair`: all its fields are
+/// optional, and serde could silently parse the new file as an empty crosshair.
 fn parse_config(text: &str) -> Result<AppConfig> {
     let value: serde_json::Value = serde_json::from_str(text).context("invalid JSON")?;
 
@@ -411,7 +411,7 @@ mod tests {
             "kind": "Cross"
         }"#;
 
-        let config = parse_config(json).expect("старый конфиг должен читаться");
+        let config = parse_config(json).expect("old config must be readable");
         assert_eq!(config.active_profile, DEFAULT_PROFILE);
         assert_eq!(config.profiles.len(), 1);
         let crosshair = config.active_crosshair();
@@ -432,8 +432,8 @@ mod tests {
         config.theme = Theme::Light;
         config.hotkeys.cycle_preset = "F7".to_owned();
 
-        let json = serde_json::to_string(&config).expect("сериализация");
-        let parsed = parse_config(&json).expect("разбор");
+        let json = serde_json::to_string(&config).expect("serialization");
+        let parsed = parse_config(&json).expect("parse");
         assert_eq!(parsed.active_profile, "AWP");
         assert_eq!(parsed.profiles.len(), 2);
         assert_eq!(parsed.active_crosshair(), second);
@@ -466,7 +466,7 @@ mod tests {
             }
         }"#;
 
-        let config = parse_config(json).expect("конфиг должен читаться");
+        let config = parse_config(json).expect("config must be readable");
         assert_eq!(config.active_profile, "Alpha");
         assert_eq!(config.theme, Theme::Dark);
         assert_eq!(config.language, Language::English);
@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn empty_profiles_are_replaced_with_default() {
         let json = r#"{ "active_profile": "X", "profiles": {} }"#;
-        let config = parse_config(json).expect("конфиг должен читаться");
+        let config = parse_config(json).expect("config must be readable");
         assert_eq!(config.active_profile, DEFAULT_PROFILE);
         assert_eq!(config.profiles.len(), 1);
     }
@@ -486,7 +486,7 @@ mod tests {
             "active_profile": "Default",
             "profiles": { "Default": {"visible": true} }
         }"#;
-        let config = parse_config(json).expect("старый конфиг должен читаться");
+        let config = parse_config(json).expect("old config must be readable");
         assert!(config.borderless_windowed);
     }
 
@@ -496,8 +496,8 @@ mod tests {
         assert!(config.borderless_windowed);
         config.borderless_windowed = false;
 
-        let json = serde_json::to_string(&config).expect("сериализация");
-        let parsed = parse_config(&json).expect("разбор");
+        let json = serde_json::to_string(&config).expect("serialization");
+        let parsed = parse_config(&json).expect("parse");
         assert!(!parsed.borderless_windowed);
     }
 

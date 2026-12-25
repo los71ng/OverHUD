@@ -1,27 +1,27 @@
-//! Поток оверлея: прозрачное click-through окно поверх всех окон,
-//! которое рисует прицел через GDI layered window + tiny-skia.
+//! Overlay thread: a transparent click-through window on top of all windows
+//! that draws the crosshair via a GDI layered window + tiny-skia.
 //!
-//! # Почему окно маленькое, а не во весь экран
+//! # Why the window is small rather than fullscreen
 //!
-//! Оверлей создаёт компактное квадратное окно (степень двойки не нужна —
-//! просто чётная сторона), центр которого совпадает с центром основного
-//! монитора. Внутри окна прицел рисуется в точке, соответствующей точному
-//! центру монитора (включая дробные координаты на нечётных разрешениях).
-//! Это даёт:
+//! The overlay creates a compact square window (no power-of-two size needed —
+//! just an even side) whose center matches the center of the primary
+//! monitor. Inside the window the crosshair is drawn at the point corresponding to the exact
+//! monitor center (including fractional coordinates on odd resolutions).
+//! This gives:
 //!
-//! * точное центрирование на любом разрешении и в кастомных режимах;
-//! * отсутствие зависимости от размера рабочего стола и DWM-масштабирования;
-//! * высокую скорость: на каждое изменение перерисовывается лишь небольшой
-//!   буфер, а не весь экран 4K;
-//! * одинаковую работу на любой видеокарте — вызовы идут через GDI (CPU),
-//!   без OpenGL/Vulkan/DirectX.
+//! * exact centering at any resolution and in custom modes;
+//! * no dependence on desktop size or DWM scaling;
+//! * high performance: on each change only a small buffer is
+//!   redrawn, not the whole 4K screen;
+//! * identical behavior on any graphics card — calls go through GDI (CPU),
+//!   without OpenGL/Vulkan/DirectX.
 //!
-//! Схема работы:
-//! * основной поток (egui) меняет `Crosshair` и отправляет копию в канал;
-//! * поток-«насос» принимает значения из канала и будит поток оверлея
-//!   сообщением `WM_APP + 1`;
-//! * поток оверлея живёт в стандартном WinAPI message loop, по сигналу
-//!   пересчитывает раскладку, перерисовывает DIB-секцию и вызывает
+//! How it works:
+//! * the main thread (egui) changes `Crosshair` and sends a copy to the channel;
+//! * the "pump" thread takes values from the channel and wakes the overlay thread
+//!   with the `WM_APP + 1` message;
+//! * the overlay thread lives in a standard WinAPI message loop, recalculates
+//!   the layout on signal, redraws the DIB section, and calls
 //!   `UpdateLayeredWindow`.
 
 use crate::config::{vk_code, HotkeyCfg};
@@ -63,14 +63,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const CLASS_NAME: &str = "OverHUDWindowClass";
 const WINDOW_TITLE: &str = "OverHUD";
-/// Сигнал «настройки изменились, перерисуйся».
+/// Signal "settings changed, redraw".
 const WM_REFRESH: u32 = WM_APP + 1;
-/// Сигнал от низкоуровневого хука мыши: был выстрел (ЛКМ/ПКМ).
+/// Signal from the low-level mouse hook: a shot happened (LMB/RMB).
 const WM_SHOT: u32 = WM_APP + 2;
-/// Минимальная сторона окна оверлея (чётная).
+/// Minimum overlay window side (even).
 const MIN_OVERLAY_SIDE: i32 = 64;
 
-// Идентификаторы глобальных горячих клавиш.
+// Global hotkey identifiers.
 const HK_TOGGLE: i32 = 1;
 const HK_CYCLE: i32 = 2;
 const HK_NUDGE_LEFT: i32 = 4;
@@ -78,35 +78,35 @@ const HK_NUDGE_UP: i32 = 5;
 const HK_NUDGE_RIGHT: i32 = 6;
 const HK_NUDGE_DOWN: i32 = 7;
 
-/// Таймер анимации (≈60 кадров в секунду, пока идёт импульс выстрела).
+/// Animation timer (≈60 frames per second while the shot pulse is running).
 const TIMER_ANIM: usize = 1;
 const TIMER_ANIM_MS: u32 = 16;
 
-/// Состояние, которым окно настроек делится с потоком оверлея.
+/// State shared by the settings window with the overlay thread.
 #[derive(Clone, Debug, Default)]
 pub struct OverlaySettings {
-    /// Текущий прицел (слои, видимость, смещение и т. д.).
+    /// Current crosshair (layers, visibility, offset, etc.).
     pub crosshair: Crosshair,
-    /// Режим игры Borderless Windowed. Когда он включён, оверлей
-    /// автоматически центрируется на экране, а смещение прицела игнорируется.
+    /// Borderless Windowed game mode. When enabled, the overlay
+    /// is automatically centered on screen and the crosshair offset is ignored.
     pub borderless_windowed: bool,
-    /// Горячие клавиши.
+    /// Hotkeys.
     pub hotkeys: HotkeyCfg,
-    /// Пресеты библиотеки для переключения горячей клавишей.
+    /// Library presets for cycling with a hotkey.
     pub presets: Vec<Crosshair>,
-    /// Индекс активного пресета (если выбран из библиотеки).
+    /// Index of the active preset (if selected from the library).
     pub active_preset: Option<usize>,
-    /// Номер ревизии: увеличивается при каждом изменении, чтобы окно
-    /// настроек замечало правки, сделанные оверлеем (цикл пресетов, сдвиг).
+    /// Revision number: incremented on every change so the settings
+    /// window notices edits made by the overlay (preset cycling, nudging).
     pub rev: u64,
 }
 
-/// Последняя ошибка регистрации горячей клавиши (имя клавиши), чтобы окно
-/// настроек могло показать уведомление. `None` — все клавиши заняты успешно.
+/// Last hotkey registration error (key name) so the settings
+/// window can show a notification. `None` — all keys were registered successfully.
 static HOTKEY_FAILURE: Mutex<Option<String>> = Mutex::new(None);
 static SHOT_HWND: AtomicIsize = AtomicIsize::new(0);
 
-/// Возвращает имя клавиши, которую не удалось зарегистрировать последней.
+/// Returns the name of the key that failed to register last.
 pub fn last_hotkey_failure() -> Option<String> {
     match HOTKEY_FAILURE.lock() {
         Ok(guard) => guard.clone(),
@@ -121,16 +121,16 @@ fn set_hotkey_failure(value: Option<String>) {
     }
 }
 
-/// Краткая информация об основном мониторе для окна настроек.
+/// Brief primary monitor information for the settings window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScreenInfo {
     pub width: i32,
     pub height: i32,
-    /// Сколько физических пикселей приходится на одну условную единицу.
+    /// How many physical pixels make up one arbitrary unit.
     pub unit_scale: f32,
 }
 
-/// Возвращает размер основного монитора и масштаб условных единиц.
+/// Returns the primary monitor size and arbitrary-unit scale.
 pub fn primary_screen_info() -> Option<ScreenInfo> {
     let screen = primary_or_fallback()?;
     Some(ScreenInfo {
@@ -140,8 +140,8 @@ pub fn primary_screen_info() -> Option<ScreenInfo> {
     })
 }
 
-/// Рабочая область основного монитора (без панели задач) в физических
-/// пикселях: `(left, top, width, height)`.
+/// Primary monitor work area (excluding the taskbar) in physical
+/// pixels: `(left, top, width, height)`.
 pub fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
@@ -166,10 +166,10 @@ pub fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
     }
 }
 
-/// Блокировка общего состояния с восстановлением после отравления мьютекса.
+/// Locks the shared state, recovering from mutex poisoning.
 ///
-/// Паника в одном потоке не должна ронять оверлей или окно настроек,
-/// поэтому «отравленное» состояние используется дальше.
+/// A panic in one thread must not crash the overlay or settings window,
+/// so a "poisoned" state is used further.
 pub fn lock(shared: &Mutex<OverlaySettings>) -> MutexGuard<'_, OverlaySettings> {
     match shared.lock() {
         Ok(guard) => guard,
@@ -180,10 +180,10 @@ pub fn lock(shared: &Mutex<OverlaySettings>) -> MutexGuard<'_, OverlaySettings> 
     }
 }
 
-/// Прицел для отрисовки с учётом режима Borderless Windowed.
+/// Crosshair for drawing, taking Borderless Windowed mode into account.
 ///
-/// В этом режиме смещение обнуляется, чтобы прицел всегда находился ровно
-/// в центре экрана; сама настройка `offset` при этом не теряется.
+/// In this mode the offset is zeroed so the crosshair is always exactly
+/// at the screen center; the `offset` setting itself is not lost.
 fn effective_crosshair(crosshair: &Crosshair, borderless_windowed: bool) -> Crosshair {
     let mut draw = *crosshair;
     if borderless_windowed {
@@ -192,8 +192,8 @@ fn effective_crosshair(crosshair: &Crosshair, borderless_windowed: bool) -> Cros
     draw
 }
 
-/// Прямоугольник монитора в физических пикселях (координаты виртуального
-/// рабочего стола).
+/// Monitor rectangle in physical pixels (coordinates of the virtual
+/// desktop).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ScreenRect {
     left: i32,
@@ -203,11 +203,11 @@ struct ScreenRect {
 }
 
 impl ScreenRect {
-    /// Актуальный прямоугольник основного монитора.
+    /// Current primary monitor rectangle.
     ///
-    /// `GetMonitorInfoW` в отличие от `GetSystemMetrics(SM_CXSCREEN)` отдаёт
-    /// реальные координаты и размер монитора в виртуальном рабочем столе,
-    /// поэтому крест остаётся в центре и после смены разрешения на кастомное.
+    /// Unlike `GetSystemMetrics(SM_CXSCREEN)`, `GetMonitorInfoW` provides
+    /// the real monitor coordinates and size in the virtual desktop,
+    /// so the cross stays centered after switching to a custom resolution.
     fn primary() -> Result<Self> {
         unsafe {
             let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
@@ -239,7 +239,7 @@ impl ScreenRect {
         }
     }
 
-    /// Запасной путь через `GetSystemMetrics`, если монитор не определился.
+    /// Fallback via `GetSystemMetrics` if the monitor could not be determined.
     fn fallback() -> Option<Self> {
         unsafe {
             let width = GetSystemMetrics(SM_CXSCREEN);
@@ -257,8 +257,8 @@ impl ScreenRect {
         }
     }
 
-    /// Геометрический центр монитора в физических пикселях. Может быть
-    /// дробным (например, 682.5 для ширины 1365).
+    /// Geometric center of the monitor in physical pixels. May be
+    /// fractional (for example, 682.5 for width 1365).
     fn center_x(&self) -> f32 {
         self.left as f32 + self.width as f32 / 2.0
     }
@@ -268,8 +268,8 @@ impl ScreenRect {
     }
 }
 
-/// Прямоугольник основного монитора: `GetMonitorInfoW`, а при ошибке —
-/// запасной путь через `GetSystemMetrics`.
+/// Primary monitor rectangle: `GetMonitorInfoW`, and on error —
+/// fallback via `GetSystemMetrics`.
 fn primary_or_fallback() -> Option<ScreenRect> {
     match ScreenRect::primary() {
         Ok(screen) => Some(screen),
@@ -280,27 +280,27 @@ fn primary_or_fallback() -> Option<ScreenRect> {
     }
 }
 
-/// Раскладка окна оверлея: где оно стоит и куда рисовать центр прицела.
+/// Overlay window layout: where it sits and where to draw the crosshair center.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct OverlayLayout {
-    /// Сторона квадратного окна (всегда чётная).
+    /// Side of the square window (always even).
     side: i32,
-    /// Левый верхний угол окна в координатах виртуального рабочего стола.
+    /// Top-left corner of the window in virtual desktop coordinates.
     left: i32,
     top: i32,
-    /// Центр прицела внутри pixmap окна (может быть дробным).
+    /// Crosshair center inside the window pixmap (may be fractional).
     draw_cx: f32,
     draw_cy: f32,
-    /// Пикселей на условную единицу.
+    /// Pixels per arbitrary unit.
     scale: f32,
 }
 
 impl OverlayLayout {
-    /// Считает раскладку под текущий монитор и прицел.
+    /// Computes the layout for the current monitor and crosshair.
     ///
-    /// Окно всегда центрируется по центру монитора; смещение прицела
-    /// (если оно не отключено режимом Borderless Windowed) учитывается
-    /// в размере окна и в позиции отрисовки.
+    /// The window is always centered on the monitor center; the crosshair offset
+    /// (unless disabled by Borderless Windowed mode) is taken into account
+    /// in the window size and drawing position.
     fn compute(screen: ScreenRect, crosshair: &Crosshair, borderless_windowed: bool) -> Self {
         let scale = Crosshair::unit_scale_for_height(screen.height);
         let draw = effective_crosshair(crosshair, borderless_windowed);
@@ -314,11 +314,11 @@ impl OverlayLayout {
         } else {
             0.0
         });
-        // Учитываем и анимацию (импульс выстрела), чтобы при анимации
-        // прицел не обрезался краем окна.
+        // Account for animation (shot pulse) too, so during animation
+        // the crosshair is not clipped by the window edge.
         let extent_units = draw.extent_units_with_animation() + offset_reach;
 
-        // +10 px запаса на сглаживание и округление.
+        // +10 px margin for antialiasing and rounding.
         let half_side = (extent_units * scale + 10.0).ceil() as i32;
         let mut side = (half_side * 2).max(MIN_OVERLAY_SIDE);
         if side % 2 != 0 {
@@ -329,7 +329,7 @@ impl OverlayLayout {
         let left = (screen.center_x() - side as f32 / 2.0).round() as i32;
         let top = (screen.center_y() - side as f32 / 2.0).round() as i32;
 
-        // Точный центр монитора в локальных координатах окна.
+        // Exact monitor center in window-local coordinates.
         let draw_cx = screen.center_x() - left as f32;
         let draw_cy = screen.center_y() - top as f32;
 
@@ -344,7 +344,7 @@ impl OverlayLayout {
     }
 }
 
-/// RAII-обёртка над HWND: при уничтожении снимает userdata и закрывает окно.
+/// RAII wrapper around an HWND: on drop clears userdata and closes the window.
 struct WindowHandle(HWND);
 
 impl WindowHandle {
@@ -357,8 +357,8 @@ impl WindowHandle {
         width: i32,
         height: i32,
     ) -> Result<Self> {
-        // Создаём невидимое окно; показываем его только после первой отрисовки,
-        // чтобы не мигнуть прямоугольником.
+        // Create an invisible window; show it only after the first draw
+        // so there is no flicker of an empty rectangle.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED
@@ -388,8 +388,8 @@ impl WindowHandle {
 impl Drop for WindowHandle {
     fn drop(&mut self) {
         unsafe {
-            // Сначала обнуляем userdata, чтобы WM_DESTROY не обратился
-            // к уже освобождённому состоянию.
+            // Clear userdata first so WM_DESTROY does not access
+            // already-freed state.
             SetWindowLongPtrW(self.0, GWLP_USERDATA, 0);
             if let Err(error) = DestroyWindow(self.0) {
                 eprintln!("[overlay] DestroyWindow: {error}");
@@ -398,7 +398,7 @@ impl Drop for WindowHandle {
     }
 }
 
-/// RAII-обёртка регистрации класса окна.
+/// RAII wrapper for window class registration.
 struct ClassRegistration {
     name: Vec<u16>,
     instance: HINSTANCE,
@@ -439,16 +439,16 @@ impl Drop for ClassRegistration {
     }
 }
 
-/// Набор глобальных горячих клавиш оверлея.
+/// Set of global overlay hotkeys.
 ///
-/// Клавиши регистрируются без модификаторов (как обычные клавиши F8/F9
-/// и стрелки). Если клавиша уже занята другой программой, она пропускается,
-/// а имя занятой клавиши запоминается для уведомления в окне настроек.
+/// Keys are registered without modifiers (like plain F8/F9
+/// and arrow keys). If a key is already taken by another program, it is skipped,
+/// and the taken key name is remembered for a notification in the settings window.
 struct HotkeyGuard {
     registered: Vec<i32>,
 }
 
-/// Пытается зарегистрировать одну клавишу по её имени.
+/// Tries to register a single key by name.
 fn register_hotkey(id: i32, key: &str) -> bool {
     let Some(vk) = vk_code(key) else {
         return false;
@@ -465,7 +465,7 @@ impl HotkeyGuard {
         guard
     }
 
-    /// Перерегистрирует все клавиши под новую конфигурацию.
+    /// Re-registers all keys for a new configuration.
     fn apply(&mut self, cfg: &HotkeyCfg) {
         self.unregister_all();
         let mut failure: Option<String> = None;
@@ -482,8 +482,8 @@ impl HotkeyGuard {
             }
         }
 
-        // Стрелки нужны для сдвига прицела; если какая-то занята, просто
-        // пропускаем её без уведомления.
+        // Arrow keys are needed for nudging the crosshair; if one is taken,
+        // skip it without a notification.
         for (id, key) in [
             (HK_NUDGE_LEFT, "Left"),
             (HK_NUDGE_UP, "Up"),
@@ -515,8 +515,8 @@ impl Drop for HotkeyGuard {
     }
 }
 
-/// Низкоуровневый хук мыши: замечает нажатия ЛКМ/ПКМ в любой игре и посылает
-/// окну оверлея сообщение `WM_SHOT`, чтобы запустить импульс выстрела.
+/// Low-level mouse hook: detects LMB/RMB presses in any game and sends
+/// the overlay window a `WM_SHOT` message to start the shot pulse.
 unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let message = wparam.0 as u32;
@@ -530,7 +530,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
     CallNextHookEx(None, code, wparam, lparam)
 }
 
-/// GDI-ресурсы оверлея: экранный DC, совместимый DC, DIB-секция и её буфер.
+/// Overlay GDI resources: screen DC, compatible DC, DIB section, and its buffer.
 struct GdiResources {
     screen_dc: HDC,
     mem_dc: HDC,
@@ -540,10 +540,10 @@ struct GdiResources {
 }
 
 impl GdiResources {
-    /// Создаёт DIB-секцию заданного размера.
+    /// Creates a DIB section of the given size.
     fn new(width: i32, height: i32) -> Result<Self> {
         unsafe {
-            // Экранный DC нужен как база для совместимого DC.
+            // The screen DC is needed as a base for the compatible DC.
             let screen_dc = GetDC(None);
             if screen_dc.is_invalid() {
                 bail!("GetDC(None): {}", std::io::Error::last_os_error());
@@ -555,8 +555,8 @@ impl GdiResources {
                 bail!("CreateCompatibleDC: {}", std::io::Error::last_os_error());
             }
 
-            // 32-битная top-down DIB-секция: отрицательная высота означает,
-            // что первая строка буфера соответствует верхней строке экрана.
+            // 32-bit top-down DIB section: a negative height means
+            // the first row of the buffer corresponds to the top row of the screen.
             let bitmap_info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -608,7 +608,7 @@ impl GdiResources {
 impl Drop for GdiResources {
     fn drop(&mut self) {
         unsafe {
-            // Вернуть старый объект в DC перед удалением bitmap.
+            // Restore the old object into the DC before deleting the bitmap.
             if !self.old_bitmap.is_invalid() {
                 SelectObject(self.mem_dc, self.old_bitmap);
             }
@@ -625,40 +625,40 @@ impl Drop for GdiResources {
     }
 }
 
-/// Состояние, доступное из оконной процедуры через GWLP_USERDATA.
+/// State accessible from the window procedure via GWLP_USERDATA.
 struct OverlayState {
     hwnd: HWND,
     gdi: GdiResources,
     shared: Arc<Mutex<OverlaySettings>>,
-    /// Базовый прицел из окна настроек.
+    /// Base crosshair from the settings window.
     base: Crosshair,
-    /// Отображаемый прицел.
+    /// Crosshair being displayed.
     current: Crosshair,
-    /// Включён ли режим Borderless Windowed (влияет на смещение).
+    /// Whether Borderless Windowed mode is enabled (affects offset).
     borderless_windowed: bool,
-    /// Пресеты библиотеки для переключения горячей клавишей.
+    /// Library presets for cycling with a hotkey.
     presets: Vec<Crosshair>,
-    /// Индекс активного пресета из библиотеки.
+    /// Index of the active preset from the library.
     active_preset: Option<usize>,
-    /// Текущие горячие клавиши.
+    /// Current hotkeys.
     hotkeys: HotkeyCfg,
-    /// Зарегистрированные горячие клавиши.
+    /// Registered hotkeys.
     guard: HotkeyGuard,
-    /// Низкоуровневый хук мыши для импульса выстрела.
+    /// Low-level mouse hook for the shot pulse.
     hook: HHOOK,
-    /// Анимация: импульс выстрела.
+    /// Animation: shot pulse.
     anim: AnimRuntime,
-    /// Включён ли таймер анимации.
+    /// Whether the animation timer is running.
     timer_on: bool,
-    /// Момент предыдущего тика анимации.
+    /// Time of the previous animation tick.
     last_tick: Option<Instant>,
-    /// Переиспользуемый pixmap размером с окно оверлея.
+    /// Reusable pixmap the size of the overlay window.
     pixmap: Pixmap,
-    /// Прямоугольник монитора в координатах виртуального рабочего стола.
+    /// Monitor rectangle in virtual desktop coordinates.
     screen: ScreenRect,
-    /// Текущая раскладка окна и центра прицела.
+    /// Current window layout and crosshair center.
     layout: OverlayLayout,
-    /// Показано ли окно сейчас.
+    /// Whether the window is currently shown.
     shown: bool,
 }
 
@@ -696,8 +696,8 @@ impl OverlayState {
         state.current = state.displayed_crosshair();
         state.guard = HotkeyGuard::register_all(&state.hotkeys);
 
-        // Хук мыши нужен только для импульса выстрела; если установить его
-        // не удалось, оверлей продолжает работать без анимации выстрела.
+        // The mouse hook is only needed for the shot pulse; if installing it
+        // fails, the overlay keeps working without the shot animation.
         SHOT_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
         match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), instance, 0) } {
             Ok(hook) => state.hook = hook,
@@ -706,12 +706,12 @@ impl OverlayState {
         Ok(state)
     }
 
-    /// Прицел, который нужно показывать сейчас.
+    /// The crosshair to show right now.
     fn displayed_crosshair(&self) -> Crosshair {
         self.base
     }
 
-    /// Забирает актуальные настройки из общего состояния.
+    /// Fetches the current settings from shared state.
     fn sync_from_shared(&mut self) {
         let settings = lock(&self.shared).clone();
         let hotkeys_changed = settings.hotkeys != self.hotkeys;
@@ -726,7 +726,7 @@ impl OverlayState {
         self.current = self.displayed_crosshair();
     }
 
-    /// Синхронизация + применение видимости, перерисовка и таймер анимации.
+    /// Sync + apply visibility, redraw, and animation timer.
     fn refresh(&mut self) -> Result<()> {
         self.sync_from_shared();
         let result = self.apply_visibility();
@@ -734,7 +734,7 @@ impl OverlayState {
         result
     }
 
-    /// Показывает/скрывает окно и при необходимости перерисовывает содержимое.
+    /// Shows/hides the window and redraws the content if needed.
     fn apply_visibility(&mut self) -> Result<()> {
         if !self.current.visible {
             if self.shown {
@@ -746,8 +746,8 @@ impl OverlayState {
             return Ok(());
         }
 
-        // Разрешение или ориентация могли измениться (в том числе на
-        // кастомные): заново определяем монитор и пересоздаём буфер.
+        // Resolution or orientation may have changed (including to
+        // custom ones): re-identify the monitor and recreate the buffer.
         match primary_or_fallback() {
             Some(screen) => self.screen = screen,
             None => eprintln!("[overlay] could not determine the monitor size — keeping the previous one"),
@@ -756,7 +756,7 @@ impl OverlayState {
         let layout =
             OverlayLayout::compute(self.screen, &self.current, self.borderless_windowed);
         if layout.side != self.layout.side {
-            // Сначала создаём новые ресурсы: при ошибке старые остаются рабочими.
+            // Create new resources first: on error the old ones remain usable.
             let gdi = GdiResources::new(layout.side, layout.side)?;
             let pixmap = new_pixmap(layout.side, layout.side)?;
             self.gdi = gdi;
@@ -764,14 +764,14 @@ impl OverlayState {
         }
         self.layout = layout;
 
-        // Сначала обновляем содержимое, потом показываем — без мигания.
+        // Update the content first, then show — no flicker.
         self.redraw()?;
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
         }
         self.shown = true;
 
-        // Возвращаем окно поверх всех и ставим точно по центру монитора.
+        // Bring the window back on top and place it exactly at the monitor center.
         unsafe {
             if let Err(error) = SetWindowPos(
                 self.hwnd,
@@ -788,8 +788,8 @@ impl OverlayState {
         Ok(())
     }
 
-    /// Включает или выключает таймер анимации в зависимости от того,
-    /// идёт ли сейчас импульс выстрела.
+    /// Enables or disables the animation timer depending on whether
+    /// the shot pulse is currently active.
     fn sync_timer(&mut self) {
         let need = self.current.visible
             && self.current.supports_animation()
@@ -809,8 +809,8 @@ impl OverlayState {
         }
     }
 
-    /// Один кадр анимации: продвигает время, перерисовывает прицел и
-    /// останавливает таймер, когда анимация завершилась.
+    /// One animation frame: advances time, redraws the crosshair, and
+    /// stops the timer when the animation has finished.
     fn tick(&mut self) {
         let now = Instant::now();
         let dt = self
@@ -828,7 +828,7 @@ impl OverlayState {
         self.sync_timer();
     }
 
-    /// Запускает импульс выстрела.
+    /// Starts the shot pulse.
     fn trigger_shot(&mut self) {
         if !self.current.visible {
             return;
@@ -837,7 +837,7 @@ impl OverlayState {
         self.sync_timer();
     }
 
-    /// Обрабатывает глобальную горячую клавишу по её идентификатору.
+    /// Handles a global hotkey by its identifier.
     fn handle_hotkey(&mut self, id: i32) {
         match id {
             HK_TOGGLE => self.toggle_visibility(),
@@ -850,8 +850,8 @@ impl OverlayState {
         }
     }
 
-    /// Переключает видимость по горячей клавише и сохраняет флаг в общее
-    /// состояние, чтобы переключатель в окне настроек оставался актуальным.
+    /// Toggles visibility via hotkey and stores the flag in shared
+    /// state so the toggle in the settings window stays in sync.
     fn toggle_visibility(&mut self) {
         let visible = {
             let mut shared = lock(&self.shared);
@@ -867,7 +867,7 @@ impl OverlayState {
         self.sync_timer();
     }
 
-    /// Переключает активный пресет на следующий из библиотеки.
+    /// Switches the active preset to the next one from the library.
     fn cycle_preset(&mut self) {
         let next = {
             let mut shared = lock(&self.shared);
@@ -894,8 +894,8 @@ impl OverlayState {
         self.sync_timer();
     }
 
-    /// Сдвигает прицел стрелками. В режиме Borderless Windowed сдвиг
-    /// не применяется: прицел всегда остаётся в центре экрана.
+    /// Nudges the crosshair with the arrow keys. In Borderless Windowed mode
+    /// nudging is not applied: the crosshair always stays at the screen center.
     fn nudge(&mut self, dir_x: f32, dir_y: f32) {
         if self.borderless_windowed {
             return;
@@ -921,7 +921,7 @@ impl OverlayState {
         }
     }
 
-    /// Рисует прицел в pixmap и переносит пиксели в DIB-буфер (RGBA -> BGRA).
+    /// Draws the crosshair into the pixmap and copies pixels into the DIB buffer (RGBA -> BGRA).
     fn redraw(&mut self) -> Result<()> {
         self.pixmap.data_mut().fill(0);
         let crosshair = effective_crosshair(&self.current, self.borderless_windowed);
@@ -938,12 +938,12 @@ impl OverlayState {
         );
 
         let source = self.pixmap.data();
-        // SAFETY: буфер DIB имеет ровно side * side * 4 байт и жив,
-        // пока жива GdiResources; pixmap имеет тот же размер.
+        // SAFETY: the DIB buffer is exactly side * side * 4 bytes and stays alive
+        // as long as GdiResources does; the pixmap has the same size.
         let destination = unsafe { std::slice::from_raw_parts_mut(self.gdi.bits, source.len()) };
 
-        // tiny-skia отдаёт предумноженные RGBA, а layered window ждёт
-        // предумноженные BGRA — меняем местами красный и синий каналы.
+        // tiny-skia outputs premultiplied RGBA, while a layered window expects
+        // premultiplied BGRA — swap the red and blue channels.
         for (dst, src) in destination.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
             dst[0] = src[2];
             dst[1] = src[1];
@@ -954,7 +954,7 @@ impl OverlayState {
         self.update_layered()
     }
 
-    /// Отправляет DIB-секцию в оконный менеджер с попиксельной альфой.
+    /// Sends the DIB section to the window manager with per-pixel alpha.
     fn update_layered(&self) -> Result<()> {
         unsafe {
             let screen_dc = GetDC(None);
@@ -971,7 +971,7 @@ impl OverlayState {
             let side = self.layout.side;
             let size = SIZE { cx: side, cy: side };
             let source_point = POINT { x: 0, y: 0 };
-            // Окно стоит ровно по центру монитора (или в его координатах).
+            // The window sits exactly at the monitor center (or at its coordinates).
             let destination_point = POINT {
                 x: self.layout.left,
                 y: self.layout.top,
@@ -1011,8 +1011,8 @@ impl Drop for OverlayState {
     }
 }
 
-/// Оконная процедура: обрабатывает горячие клавиши, выстрел, кадры
-/// анимации, сигнал обновления, смену разрешения и завершение.
+/// Window procedure: handles hotkeys, shots, animation frames,
+/// refresh signal, resolution changes, and shutdown.
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
@@ -1051,9 +1051,9 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
-            // Игра или пользователь сменили разрешение экрана (в том числе на
-            // кастомное) либо монитор сменил масштаб. Пересчитываем раскладку,
-            // чтобы прицел снова был точно в центре.
+            // The game or user changed the screen resolution (including to
+            // a custom one), or the monitor changed scale. Recalculate the layout
+            // so the crosshair is exactly centered again.
             let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut OverlayState;
             if !state.is_null() {
                 if let Err(error) = (*state).refresh() {
@@ -1070,17 +1070,17 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-/// Всё, что должно жить, пока крутится message loop.
+/// Everything that must live while the message loop runs.
 struct OverlaySetup {
-    // Порядок полей = порядок уничтожения: окно закрывается раньше
-    // GDI-ресурсов, а userdata обнуляется в Drop у WindowHandle.
+    // Field order = destruction order: the window closes before
+    // GDI resources, and userdata is cleared in WindowHandle's Drop.
     _window: WindowHandle,
     _class: ClassRegistration,
     state: Box<OverlayState>,
 }
 
-/// Публичный дескриптор потока оверлея. При уничтожении посылает WM_QUIT
-/// и дожидается завершения потока.
+/// Public overlay thread handle. On drop sends WM_QUIT
+/// and waits for the thread to finish.
 pub struct OverlayHandle {
     thread: Option<JoinHandle<()>>,
     thread_id: u32,
@@ -1102,7 +1102,7 @@ impl Drop for OverlayHandle {
     }
 }
 
-/// Запускает поток оверлея и ждёт, пока он инициализируется.
+/// Starts the overlay thread and waits until it initializes.
 pub fn spawn(
     shared: Arc<Mutex<OverlaySettings>>,
     receiver: Receiver<OverlaySettings>,
@@ -1136,7 +1136,7 @@ pub fn spawn(
     })
 }
 
-/// Тело потока оверлея.
+/// Overlay thread body.
 fn run_overlay(
     shared: Arc<Mutex<OverlaySettings>>,
     receiver: Receiver<OverlaySettings>,
@@ -1150,7 +1150,7 @@ fn run_overlay(
         }
     };
 
-    // Стандартный цикл сообщений потока.
+    // Standard thread message loop.
     let mut message = MSG::default();
     loop {
         let result = unsafe { GetMessageW(&mut message, None, 0, 0) };
@@ -1161,9 +1161,9 @@ fn run_overlay(
                 break;
             }
             _ => {
-                // Сообщения, отправленные через PostThreadMessageW (горячие
-                // клавиши и сигнал обновления), имеют hwnd = NULL и не
-                // попадают в window_proc — обрабатываем их прямо здесь.
+                // Messages posted via PostThreadMessageW (hotkeys
+                // and refresh signal) have hwnd = NULL and do not
+                // reach window_proc — handle them right here.
                 if message.message == WM_HOTKEY {
                     setup.state.handle_hotkey(message.wParam.0 as i32);
                 } else if message.message == WM_REFRESH {
@@ -1183,7 +1183,7 @@ fn run_overlay(
     Ok(())
 }
 
-/// Создаёт окно, GDI-ресурсы, горячую клавишу и поток-насос канала.
+/// Creates the window, GDI resources, hotkey, and channel pump thread.
 fn setup_overlay(
     shared: Arc<Mutex<OverlaySettings>>,
     receiver: Receiver<OverlaySettings>,
@@ -1198,8 +1198,8 @@ fn setup_overlay(
 
         let class = ClassRegistration::register(instance, CLASS_NAME)?;
 
-        // Размер и положение основного монитора. Если WinAPI не отдал данные,
-        // откатываемся на старый способ через GetSystemMetrics.
+        // Size and position of the primary monitor. If WinAPI did not return data,
+        // fall back to the old method via GetSystemMetrics.
         let screen = primary_or_fallback()
             .ok_or_else(|| anyhow!("could not determine the screen size"))?;
 
@@ -1218,20 +1218,20 @@ fn setup_overlay(
 
         let mut state = Box::new(OverlayState::new(window.0, shared.clone(), screen, instance)?);
 
-        // Кладём указатель на состояние в userdata окна — его читает window_proc.
+        // Store a pointer to the state in the window userdata — window_proc reads it.
         SetWindowLongPtrW(
             window.0,
             GWLP_USERDATA,
             (&mut *state) as *mut OverlayState as isize,
         );
 
-        // Первичная отрисовка до старта message loop.
+        // Initial draw before the message loop starts.
         state.refresh()?;
 
         let thread_id = GetCurrentThreadId();
         spawn_pump(shared, receiver, thread_id)?;
 
-        // Сообщаем основному потоку, что оверлей готов.
+        // Notify the main thread that the overlay is ready.
         let _ = ready.send(Ok(thread_id));
 
         Ok(OverlaySetup {
@@ -1242,8 +1242,8 @@ fn setup_overlay(
     }
 }
 
-/// Поток, который перекладывает настройки из канала в общее состояние
-/// и будит message loop сообщением WM_REFRESH.
+/// Thread that moves settings from the channel into shared state
+/// and wakes the message loop with WM_REFRESH.
 fn spawn_pump(
     shared: Arc<Mutex<OverlaySettings>>,
     receiver: Receiver<OverlaySettings>,
@@ -1267,13 +1267,13 @@ fn spawn_pump(
     Ok(())
 }
 
-/// Создаёт pixmap заданного размера.
+/// Creates a pixmap of the given size.
 fn new_pixmap(width: i32, height: i32) -> Result<Pixmap> {
     Pixmap::new(width.max(1) as u32, height.max(1) as u32)
-        .ok_or_else(|| anyhow!("Pixmap::new({width}x{height}) вернул None"))
+        .ok_or_else(|| anyhow!("Pixmap::new({width}x{height}) returned None"))
 }
 
-/// Преобразует Rust-строку в нуль-терминированную UTF-16.
+/// Converts a Rust string into a null-terminated UTF-16 string.
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -1299,14 +1299,14 @@ mod tests {
             ..Crosshair::default()
         };
 
-        // В обычном режиме смещение сохраняется.
+        // In normal mode the offset is preserved.
         let normal = effective_crosshair(&shifted, false);
         assert_eq!(normal.offset, (12.0, -8.0));
 
-        // В Borderless Windowed прицел принудительно по центру экрана.
+        // In Borderless Windowed the crosshair is forced to the screen center.
         let centered = effective_crosshair(&shifted, true);
         assert_eq!(centered.offset, (0.0, 0.0));
-        // Остальные настройки не меняются, исходное смещение не теряется.
+        // Other settings are unchanged; the original offset is not lost.
         assert_eq!(centered.rotation, shifted.rotation);
         assert_eq!(shifted.offset, (12.0, -8.0));
     }
@@ -1331,19 +1331,19 @@ mod tests {
             let s = screen(w, h);
             let layout = OverlayLayout::compute(s, &crosshair, true);
             assert!(layout.side >= MIN_OVERLAY_SIDE);
-            assert_eq!(layout.side % 2, 0, "{w}x{h}: сторона должна быть чётной");
-            // Глобальная координата центра прицела = центр монитора.
+            assert_eq!(layout.side % 2, 0, "{w}x{h}: side must be even");
+            // Global coordinate of the crosshair center = monitor center.
             let global_cx = layout.left as f32 + layout.draw_cx;
             let global_cy = layout.top as f32 + layout.draw_cy;
             assert!(
                 (global_cx - w as f32 / 2.0).abs() < 1e-3,
-                "{w}x{h}: центр X = {global_cx}"
+                "{w}x{h}: center X = {global_cx}"
             );
             assert!(
                 (global_cy - h as f32 / 2.0).abs() < 1e-3,
-                "{w}x{h}: центр Y = {global_cy}"
+                "{w}x{h}: center Y = {global_cy}"
             );
-            // Центр прицела лежит внутри окна.
+            // Crosshair center lies inside the window.
             assert!(layout.draw_cx >= 0.0 && layout.draw_cx <= layout.side as f32);
             assert!(layout.draw_cy >= 0.0 && layout.draw_cy <= layout.side as f32);
         }
@@ -1365,7 +1365,7 @@ mod tests {
         assert!((global_cx - (s.left as f32 + 1280.0)).abs() < 1e-3);
         assert!((global_cy - (s.top as f32 + 720.0)).abs() < 1e-3);
 
-        // В borderless смещение не должно влиять на размер окна и позицию.
+        // In borderless mode the offset must not affect window size or position.
         let bordered = OverlayLayout::compute(s, &crosshair, true);
         let centered = OverlayLayout::compute(s, &Crosshair::default(), true);
         assert_eq!(bordered, centered);
@@ -1380,9 +1380,9 @@ mod tests {
         assert!((hd.scale - 1.0).abs() < 1e-6);
         assert!((qhd.scale - 1440.0 / 1080.0).abs() < 1e-6);
         assert!((uhd.scale - 2.0).abs() < 1e-6);
-        // Окно подстраивается под размер прицела в пикселях; минимальная
-        // сторона — 64 px, поэтому на 1080p и 1440p она может совпадать,
-        // а на 4K становится больше.
+        // The window adapts to the crosshair size in pixels; the minimum
+        // side is 64 px, so at 1080p and 1440p it may be the same,
+        // while at 4K it becomes larger.
         assert!(qhd.side >= hd.side);
         assert!(uhd.side > hd.side);
     }
