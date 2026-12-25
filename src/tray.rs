@@ -36,8 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW,
     GWLP_USERDATA, HICON, IDC_ARROW, LR_DEFAULTCOLOR, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
     MF_STRING, MSG, SM_CXSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP,
+    WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 
 const TRAY_CLASS: &str = "OverHUDTrayWindowClass";
@@ -58,8 +58,7 @@ const CMD_OPEN: u32 = 1;
 const CMD_HOTKEYS: u32 = 2;
 const CMD_TOGGLE: u32 = 3;
 const CMD_CYCLE: u32 = 4;
-const CMD_AIM: u32 = 5;
-const CMD_EXIT: u32 = 6;
+const CMD_EXIT: u32 = 5;
 
 const REQ_SHOW: u8 = 1;
 const REQ_HOTKEYS: u8 = 2;
@@ -75,7 +74,7 @@ pub struct TrayRequest {
 
 /// Тексты и имена для меню трея. Обновляется из UI при каждом изменении
 /// (язык, горячие клавиши, библиотека), поэтому трей говорит на языке
-/// приложения. Динамические состояния (видимость, ADS, активный пресет)
+/// приложения. Динамические состояния (видимость, активный пресет)
 /// трей читает из общего состояния оверлея прямо перед показом меню.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct TraySnapshot {
@@ -88,7 +87,6 @@ pub struct TraySnapshot {
     pub hide_overlay: String,
     pub show_overlay: String,
     pub next_preset: String,
-    pub aim_mode: String,
     pub open_window: String,
     pub open_hotkeys: String,
     pub exit: String,
@@ -119,6 +117,20 @@ impl TrayInner {
         };
         if let Some(ctx) = ctx {
             ctx.request_repaint();
+        }
+        // Скрытое окно eframe/winit не получает `RedrawRequested` от
+        // `request_repaint()` (Windows не шлёт WM_PAINT невидимым окнам),
+        // поэтому будим цикл событий явным `WM_PAINT`.
+        let hwnd = self.main_hwnd.load(Ordering::Acquire);
+        if hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd as *mut _),
+                    WM_PAINT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
         }
     }
 }
@@ -317,7 +329,6 @@ pub fn acquire_single_instance() -> Result<Option<SingleInstanceGuard>> {
 enum QuickAction {
     ToggleVisible,
     CyclePreset,
-    ToggleAim,
 }
 
 /// Имя текущего прицела для меню трея.
@@ -375,9 +386,6 @@ fn apply_quick_action(
                 crosshair.visible = settings.crosshair.visible;
                 settings.active_preset = Some(index);
                 settings.crosshair = crosshair;
-            }
-            QuickAction::ToggleAim => {
-                settings.aiming = !settings.aiming;
             }
         }
         settings.rev = settings.rev.wrapping_add(1);
@@ -648,11 +656,6 @@ impl TrayThread {
             CMD_CYCLE,
             &snapshot.next_preset,
         );
-        append(
-            MF_STRING | if settings.aiming { MF_CHECKED } else { MF_STRING },
-            CMD_AIM,
-            &snapshot.aim_mode,
-        );
         append(MF_SEPARATOR, 0, "");
         append(MF_STRING, CMD_OPEN, &snapshot.open_window);
         append(MF_STRING, CMD_HOTKEYS, &snapshot.open_hotkeys);
@@ -693,9 +696,6 @@ impl TrayThread {
             CMD_CYCLE => {
                 apply_quick_action(&self.shared, &self.tx, QuickAction::CyclePreset);
                 self.update_tooltip();
-            }
-            CMD_AIM => {
-                apply_quick_action(&self.shared, &self.tx, QuickAction::ToggleAim);
             }
             CMD_EXIT => self.request_exit(),
             _ => {}
@@ -914,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn quick_actions_toggle_visibility_aim_and_cycle_presets() {
+    fn quick_actions_toggle_visibility_and_cycle_presets() {
         let shared = Arc::new(Mutex::new(settings_with_presets()));
         let (tx, rx) = crossbeam_channel::unbounded();
 
@@ -938,11 +938,7 @@ mod tests {
         assert!(apply_quick_action(&shared, &tx, QuickAction::CyclePreset));
         let sent = rx.try_recv().expect("settings sent");
         assert_eq!(sent.active_preset, Some(0), "cycle wraps around");
-
-        assert!(apply_quick_action(&shared, &tx, QuickAction::ToggleAim));
-        let sent = rx.try_recv().expect("settings sent");
-        assert!(sent.aiming);
-        assert_eq!(sent.rev, 5);
+        assert_eq!(sent.rev, 4);
     }
 
     #[test]

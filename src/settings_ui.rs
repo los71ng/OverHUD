@@ -5,7 +5,7 @@
 //! * **Designer** — живой редактор: все изменения сразу применяются к оверлею.
 //!   Есть простой режим (форма + основные размеры) и расширенный (слои:
 //!   векторные крест/Т-крест, точка, кольцо + растровый пиксель-арт 32×32,
-//!   лучи, смещение, поворот и анимация выстрела/ADS);
+//!   лучи, смещение, поворот и анимация выстрела);
 //! * **Settings** — режим Borderless Windowed, масштабирование, горячие
 //!   клавиши, оформление (светлая/тёмная тема, язык), обновления и сброс.
 //!
@@ -42,6 +42,13 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 // ---------------------------------------------------------------------------
 // Размеры панелей и константы
 // ---------------------------------------------------------------------------
+
+/// Базовый размер окна настроек в точках egui (до автомасштаба).
+/// Высота включает собственную полосу заголовка [`TITLE_BAR_HEIGHT`].
+pub(crate) const BASE_WIDTH: f32 = 1120.0;
+pub(crate) const BASE_HEIGHT: f32 = 774.0;
+/// Высота собственной полосы заголовка (перетаскивание + кнопки окна).
+const TITLE_BAR_HEIGHT: f32 = 34.0;
 
 const RAIL_WIDE: f32 = 116.0;
 const RAIL_NARROW: f32 = 78.0;
@@ -529,10 +536,71 @@ enum Icon {
     Settings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TitleButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// Состояние ручного перетаскивания окна за собственную полосу заголовка.
+#[derive(Clone, Copy)]
+struct WindowDragState {
+    pointer: (i32, i32),
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+}
+
+/// Направление изменения размера окна за край или угол.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResizeEdge {
+    North,
+    South,
+    East,
+    West,
+    NorthEast,
+    NorthWest,
+    SouthEast,
+    SouthWest,
+}
+
+/// Состояние ручного изменения размера окна за прозрачную рамку.
+#[derive(Clone, Copy)]
+struct WindowResizeState {
+    edge: ResizeEdge,
+    pointer: (i32, i32),
+    rect: (i32, i32, i32, i32),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DesignerMode {
     Simple,
     Advanced,
+}
+
+/// Точность ползунков Designer: в простом режиме крупный шаг, в расширенном —
+/// очень мелкий, чтобы можно было точно подогнать каждый параметр.
+#[derive(Clone, Copy)]
+struct SliderPrecision {
+    step: f64,
+    decimals: usize,
+}
+
+impl DesignerMode {
+    fn precision(self) -> SliderPrecision {
+        match self {
+            DesignerMode::Simple => SliderPrecision {
+                step: 0.5,
+                decimals: 1,
+            },
+            DesignerMode::Advanced => SliderPrecision {
+                step: 0.0001,
+                decimals: 4,
+            },
+        }
+    }
 }
 
 /// Основная форма прицела в простом режиме.
@@ -792,8 +860,9 @@ fn shadow_soft(alpha: u8) -> egui::Color32 {
     }
 }
 
-/// Мягкое радиальное свечение из вложенных полупрозрачных кругов.
-/// `color` — непрозрачный RGB, `peak_alpha` — плотность в центре (0..=255).
+/// Мягкое радиальное свечение: треугольный веер с цветом от `peak_alpha`
+/// в центре до полной прозрачности на окружности радиуса `radius`.
+/// В отличие от вложенных кругов градиент гладкий, без ступенек и колец.
 fn paint_glow(
     painter: &egui::Painter,
     center: egui::Pos2,
@@ -801,18 +870,24 @@ fn paint_glow(
     color: egui::Color32,
     peak_alpha: u8,
 ) {
-    let steps = 8;
     if peak_alpha == 0 || radius <= 0.0 {
         return;
     }
-    for step in (1..=steps).rev() {
-        let t = step as f32 / steps as f32;
-        let alpha = (peak_alpha as f32 * (1.0 - t)).round() as u8;
-        if alpha == 0 {
-            continue;
-        }
-        painter.circle_filled(center, radius * t, with_alpha(color, alpha));
+    const SEGMENTS: usize = 48;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, with_alpha(color, peak_alpha));
+    for index in 0..SEGMENTS {
+        let angle = std::f32::consts::TAU * index as f32 / SEGMENTS as f32;
+        let point = center + egui::vec2(angle.cos(), angle.sin()) * radius;
+        // with_alpha(..., 0) даёт полностью прозрачный premultiplied-цвет,
+        // поэтому к краю свечение плавно сходит на нет.
+        mesh.colored_vertex(point, with_alpha(color, 0));
     }
+    for index in 0..SEGMENTS {
+        let next = (index + 1) % SEGMENTS;
+        mesh.add_triangle(0, 1 + index as u32, 1 + next as u32);
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Мягкая тень под карточкой, нарисованной вручную (без egui::Frame).
@@ -867,6 +942,7 @@ fn paint_card_highlight(painter: &egui::Painter, rect: egui::Rect, rounding: f32
 /// Заголовок карточки с акцентной полоской слева.
 fn card_title(ui: &mut egui::Ui, title: &str) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         let (bar, _) = ui.allocate_exact_size(egui::vec2(4.0, 16.0), egui::Sense::hover());
         ui.painter()
             .rect_filled(bar, egui::Rounding::same(2.0), pal().accent);
@@ -1222,12 +1298,8 @@ pub struct SettingsApp {
     anim: AnimRuntime,
     /// Момент предыдущего кадра анимации превью (секунды egui).
     anim_last_time: Option<f64>,
-    /// Удерживается ли ADS в превью кнопкой Hold ADS.
-    anim_hold_ads: bool,
     /// Последняя показанная ошибка регистрации горячей клавиши.
     hotkey_failure_seen: Option<String>,
-    /// Последнее известное состояние режима прицеливания (для уведомлений).
-    overlay_aiming: bool,
     /// Логотип OverHUD (растровый знак с Санта-шляпой) для шапки и рельса.
     logo_tex: Option<egui::TextureHandle>,
     /// Процедурный фон рабочей области (мрамор в светлой теме, дым в тёмной).
@@ -1247,6 +1319,12 @@ pub struct SettingsApp {
     exiting: bool,
     /// Прокрутить вкладку Settings к карточке горячих клавиш.
     scroll_to_hotkeys: bool,
+    /// Дескриптор главного окна для собственной рамки перетаскивания/ресайза.
+    main_hwnd: Option<isize>,
+    /// Активное перетаскивание окна за заголовок.
+    window_drag: Option<WindowDragState>,
+    /// Активное изменение размера окна за край/угол.
+    window_resize: Option<WindowResizeState>,
 }
 
 /// Поле горячей клавиши, для которого сейчас идёт захват нажатия.
@@ -1254,7 +1332,6 @@ pub struct SettingsApp {
 enum HotkeyField {
     Toggle,
     Cycle,
-    Aim,
 }
 
 /// Состояние проверки обновлений.
@@ -1500,20 +1577,21 @@ impl SettingsApp {
         cc: &eframe::CreationContext<'_>,
         shared: Arc<Mutex<OverlaySettings>>,
         tx: Sender<OverlaySettings>,
-        mut config: AppConfig,
+        config: AppConfig,
         start_hidden: bool,
+        zoom: f32,
     ) -> Self {
-        configure_style(&cc.egui_ctx);
-        // Пресет для прицеливания убран из интерфейса: не переключаем
-        // прицел в ADS, оставляем только анимацию текущего прицела.
-        config.aim_preset = None;
+        let ctx = &cc.egui_ctx;
+        // Масштаб задаётся до первой отрисовки: окно уже создано нужного
+        // размера, а egui пересчитывает точки макета через zoom_factor.
+        ctx.set_zoom_factor(zoom.clamp(0.5, 2.0));
+        configure_style(ctx);
 
         let initial = overlay::lock(&shared).clone();
         let crosshair = initial.crosshair.sanitized();
         let overlay_on = crosshair.visible;
         let overlay_rev = initial.rev;
         let hotkey_failure_seen = overlay::last_hotkey_failure();
-        let overlay_aiming = initial.aiming;
 
         // Библиотека с диска; при ошибке не падаем — стартуем со стартового
         // набора, а причину пишем в stderr.
@@ -1587,9 +1665,7 @@ impl SettingsApp {
             overlay_rev,
             anim: AnimRuntime::new(),
             anim_last_time: None,
-            anim_hold_ads: false,
             hotkey_failure_seen,
-            overlay_aiming,
             logo_tex,
             bg_tex,
             tray,
@@ -1597,6 +1673,9 @@ impl SettingsApp {
             start_hidden,
             exiting: false,
             scroll_to_hotkeys: false,
+            main_hwnd: None,
+            window_drag: None,
+            window_resize: None,
         }
     }
 
@@ -1616,7 +1695,6 @@ impl SettingsApp {
             hide_overlay: t("Hide overlay").to_owned(),
             show_overlay: t("Show overlay").to_owned(),
             next_preset: t("Next preset").to_owned(),
-            aim_mode: t("Aim mode").to_owned(),
             open_window: t("Open OverHUD").to_owned(),
             open_hotkeys: t("Open hotkey settings").to_owned(),
             exit: t("Exit").to_owned(),
@@ -1764,7 +1842,6 @@ impl SettingsApp {
         match field {
             HotkeyField::Toggle => self.config.hotkeys.toggle_visible = name.clone(),
             HotkeyField::Cycle => self.config.hotkeys.cycle_preset = name.clone(),
-            HotkeyField::Aim => self.config.hotkeys.aim = name.clone(),
         }
         self.config.hotkeys.normalize();
         self.persist_config_notify(ctx);
@@ -1773,15 +1850,14 @@ impl SettingsApp {
     }
 
     /// Замечает изменения, сделанные оверлеем по горячим клавишам
-    /// (цикл пресетов, режим прицеливания, сдвиг стрелками).
+    /// (цикл пресетов, сдвиг стрелками).
     fn poll_overlay_changes(&mut self, ctx: &egui::Context) {
-        let (crosshair, active_preset, aiming, rev, changed) = {
+        let (crosshair, active_preset, rev, changed) = {
             let shared = overlay::lock(&self.shared);
             let changed = shared.rev != self.overlay_rev;
             (
                 shared.crosshair,
                 shared.active_preset,
-                shared.aiming,
                 shared.rev,
                 changed,
             )
@@ -1799,17 +1875,7 @@ impl SettingsApp {
                 if let Some(item) = self.library.saved_crosshairs.get(index) {
                     self.notify(ctx, tf("Preset «{}» selected by hotkey", &[&item.name]));
                 }
-            } else if aiming != self.overlay_aiming {
-                self.notify(
-                    ctx,
-                    if aiming {
-                        t("Aim mode: on")
-                    } else {
-                        t("Aim mode: off")
-                    },
-                );
             }
-            self.overlay_aiming = aiming;
             if let Some(tray) = &self.tray {
                 tray.refresh_tooltip();
             }
@@ -1859,25 +1925,13 @@ impl SettingsApp {
             .iter()
             .map(|saved| saved.crosshair.sanitized())
             .collect();
-        let aim_crosshair = self.config.aim_preset.as_ref().and_then(|name| {
-            self.library
-                .saved_crosshairs
-                .iter()
-                .find(|saved| &saved.name == name)
-                .map(|saved| saved.crosshair.sanitized())
-        });
-        let (rev, aiming) = {
-            let shared = overlay::lock(&self.shared);
-            (shared.rev, shared.aiming)
-        };
+        let rev = overlay::lock(&self.shared).rev;
         OverlaySettings {
             crosshair: self.crosshair,
             borderless_windowed: self.config.borderless_windowed,
-            aiming,
             hotkeys: self.config.hotkeys.clone(),
             presets,
             active_preset: self.active_preset,
-            aim_crosshair,
             rev,
         }
     }
@@ -2229,6 +2283,472 @@ impl SettingsApp {
 // ---------------------------------------------------------------------------
 
 impl SettingsApp {
+    #[cfg(windows)]
+    fn window_hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
+        self.main_hwnd
+            .map(|raw| windows::Win32::Foundation::HWND(raw as *mut core::ffi::c_void))
+    }
+
+    /// Начинает перетаскивание окна за заголовок. Родной `StartDrag` у
+    /// окна без системной рамки на Windows не двигает окно, поэтому
+    /// перемещаем его сами через `SetWindowPos` по курсору мыши.
+    #[cfg(windows)]
+    fn begin_window_drag(&mut self, ctx: &egui::Context) {
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_RESTORE};
+
+        let Some(hwnd) = self.window_hwnd() else {
+            return;
+        };
+        let Some(cursor) = win32_cursor_pos() else {
+            return;
+        };
+        let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        if maximized {
+            // Потянули за заголовок развёрнутого окна — восстанавливаем его
+            // и продолжаем движение так, чтобы курсор остался на заголовке.
+            let Some(max_rect) = win32_window_rect(hwnd) else {
+                return;
+            };
+            let max_width = (max_rect.2 - max_rect.0).max(1) as f32;
+            let fraction_x = ((cursor.0 - max_rect.0) as f32 / max_width).clamp(0.08, 0.92);
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            if let Some(restored) = win32_window_rect(hwnd) {
+                let width = (restored.2 - restored.0).max(1);
+                let height = (restored.3 - restored.1).max(1);
+                let ppp = ctx.pixels_per_point().max(0.5);
+                let left = cursor.0 - (width as f32 * fraction_x).round() as i32;
+                let top = cursor.1 - (TITLE_BAR_HEIGHT * 0.5 * ppp).round() as i32;
+                win32_set_window_rect(hwnd, (left, top, left + width, top + height));
+                self.window_drag = Some(WindowDragState {
+                    pointer: cursor,
+                    left,
+                    top,
+                    width,
+                    height,
+                });
+            }
+            return;
+        }
+        if let Some(rect) = win32_window_rect(hwnd) {
+            self.window_drag = Some(WindowDragState {
+                pointer: cursor,
+                left: rect.0,
+                top: rect.1,
+                width: (rect.2 - rect.0).max(1),
+                height: (rect.3 - rect.1).max(1),
+            });
+        }
+    }
+
+    #[cfg(windows)]
+    fn update_window_drag(&mut self) {
+        let (Some(state), Some(hwnd), Some(cursor)) =
+            (self.window_drag, self.window_hwnd(), win32_cursor_pos())
+        else {
+            return;
+        };
+        let dx = cursor.0 - state.pointer.0;
+        let dy = cursor.1 - state.pointer.1;
+        if dx != 0 || dy != 0 {
+            let left = state.left + dx;
+            let top = state.top + dy;
+            win32_set_window_rect(hwnd, (left, top, left + state.width, top + state.height));
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn begin_window_drag(&mut self, _ctx: &egui::Context) {}
+
+    #[cfg(not(windows))]
+    fn update_window_drag(&mut self) {}
+
+    /// Невидимые зоны захвата по краям и углам окна без системной рамки:
+    /// меняют курсор и вручную изменяют размер окна через `SetWindowPos`.
+    #[cfg(windows)]
+    fn window_resize_handles(&mut self, ctx: &egui::Context) {
+        if self.save_dialog_open || self.copy_fallback.is_some() || self.import_dialog_open {
+            return;
+        }
+        let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        if maximized {
+            self.window_resize = None;
+            return;
+        }
+        let Some(hwnd) = self.window_hwnd() else {
+            return;
+        };
+        let screen = ctx.screen_rect();
+        if screen.width() < 200.0 || screen.height() < 200.0 {
+            return;
+        }
+        let edge = 6.0_f32;
+        let corner = 11.0_f32;
+        let (l, t, r, b) = (screen.left(), screen.top(), screen.right(), screen.bottom());
+        use egui::CursorIcon;
+        use ResizeEdge as E;
+        let zones = [
+            (
+                E::NorthWest,
+                egui::Rect::from_min_max(egui::pos2(l, t), egui::pos2(l + corner, t + corner)),
+                CursorIcon::ResizeNwSe,
+            ),
+            (
+                E::NorthEast,
+                egui::Rect::from_min_max(egui::pos2(r - corner, t), egui::pos2(r, t + corner)),
+                CursorIcon::ResizeNeSw,
+            ),
+            (
+                E::SouthWest,
+                egui::Rect::from_min_max(egui::pos2(l, b - corner), egui::pos2(l + corner, b)),
+                CursorIcon::ResizeNeSw,
+            ),
+            (
+                E::SouthEast,
+                egui::Rect::from_min_max(egui::pos2(r - corner, b - corner), egui::pos2(r, b)),
+                CursorIcon::ResizeNwSe,
+            ),
+            (
+                E::North,
+                egui::Rect::from_min_max(egui::pos2(l + corner, t), egui::pos2(r - corner, t + edge)),
+                CursorIcon::ResizeVertical,
+            ),
+            (
+                E::South,
+                egui::Rect::from_min_max(egui::pos2(l + corner, b - edge), egui::pos2(r - corner, b)),
+                CursorIcon::ResizeVertical,
+            ),
+            (
+                E::West,
+                egui::Rect::from_min_max(egui::pos2(l, t + corner), egui::pos2(l + edge, b - corner)),
+                CursorIcon::ResizeHorizontal,
+            ),
+            (
+                E::East,
+                egui::Rect::from_min_max(egui::pos2(r - edge, t + corner), egui::pos2(r, b - corner)),
+                CursorIcon::ResizeHorizontal,
+            ),
+        ];
+        egui::Area::new(egui::Id::new("window_resize_handles"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::Pos2::ZERO)
+            .show(ctx, |ui| {
+                for (edge, rect, cursor) in zones {
+                    let response = ui.interact(
+                        rect,
+                        ui.id().with(("window_resize_edge", edge as u8)),
+                        egui::Sense::drag(),
+                    );
+                    if response.hovered() || response.dragged() {
+                        ctx.set_cursor_icon(cursor);
+                    }
+                    if response.drag_started() {
+                        if let (Some(pointer), Some(window_rect)) =
+                            (win32_cursor_pos(), win32_window_rect(hwnd))
+                        {
+                            self.window_resize = Some(WindowResizeState {
+                                edge,
+                                pointer,
+                                rect: window_rect,
+                            });
+                        }
+                    }
+                    if response.dragged() {
+                        self.update_window_resize(ctx);
+                    }
+                    if response.drag_stopped() {
+                        self.window_resize = None;
+                    }
+                }
+            });
+    }
+
+    #[cfg(not(windows))]
+    fn window_resize_handles(&mut self, _ctx: &egui::Context) {}
+
+    #[cfg(windows)]
+    fn update_window_resize(&mut self, ctx: &egui::Context) {
+        let (Some(state), Some(hwnd), Some(cursor)) =
+            (self.window_resize, self.window_hwnd(), win32_cursor_pos())
+        else {
+            return;
+        };
+        let dx = cursor.0 - state.pointer.0;
+        let dy = cursor.1 - state.pointer.1;
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let min_w = (crate::MIN_LAYOUT_WIDTH * ppp).round() as i32;
+        let min_h = (crate::MIN_LAYOUT_HEIGHT * ppp).round() as i32;
+        let (mut left, mut top, mut right, mut bottom) = state.rect;
+        match state.edge {
+            ResizeEdge::North => {
+                top = (top + dy).min(bottom - min_h);
+            }
+            ResizeEdge::South => {
+                bottom = (bottom + dy).max(top + min_h);
+            }
+            ResizeEdge::East => {
+                right = (right + dx).max(left + min_w);
+            }
+            ResizeEdge::West => {
+                left = (left + dx).min(right - min_w);
+            }
+            ResizeEdge::NorthEast => {
+                top = (top + dy).min(bottom - min_h);
+                right = (right + dx).max(left + min_w);
+            }
+            ResizeEdge::NorthWest => {
+                top = (top + dy).min(bottom - min_h);
+                left = (left + dx).min(right - min_w);
+            }
+            ResizeEdge::SouthEast => {
+                right = (right + dx).max(left + min_w);
+                bottom = (bottom + dy).max(top + min_h);
+            }
+            ResizeEdge::SouthWest => {
+                left = (left + dx).min(right - min_w);
+                bottom = (bottom + dy).max(top + min_h);
+            }
+        }
+        if (left, top, right, bottom) != state.rect {
+            win32_set_window_rect(hwnd, (left, top, right, bottom));
+        }
+    }
+
+    /// Собственная полоса заголовка окна: логотип и название слева,
+    /// перетаскивание за фон, двойной клик — развернуть/восстановить,
+    /// кнопки «свернуть», «развернуть/восстановить» и «закрыть» справа.
+    /// Рисуется в цветах активной темы, поэтому одинаково хорошо выглядит
+    /// в тёмной и светлой теме независимо от настроек DWM в Windows.
+    fn title_bar(&mut self, ctx: &egui::Context) {
+        let dark = theme::theme().is_dark();
+        let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        let bar_fill = mix_color(pal().bg, pal().top_bg, 0.78);
+        let bar_stroke = with_alpha(pal().border, if dark { 210 } else { 180 });
+
+        egui::TopBottomPanel::top("window_title_bar")
+            .exact_height(TITLE_BAR_HEIGHT)
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(bar_fill))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                let painter = ui.painter();
+                painter.line_segment(
+                    [
+                        egui::pos2(rect.left(), rect.bottom() - 0.5),
+                        egui::pos2(rect.right(), rect.bottom() - 0.5),
+                    ],
+                    egui::Stroke::new(1.0_f32, bar_stroke),
+                );
+
+                let button_w = 46.0;
+                let controls_w = button_w * 3.0;
+                let drag_rect = egui::Rect::from_min_max(
+                    rect.min,
+                    egui::pos2(rect.right() - controls_w, rect.bottom()),
+                );
+                let drag = ui.interact(
+                    drag_rect,
+                    ui.id().with("window_title_drag"),
+                    egui::Sense::click_and_drag(),
+                );
+                if drag.drag_started() {
+                    self.begin_window_drag(ctx);
+                }
+                if drag.dragged() {
+                    self.update_window_drag();
+                }
+                if drag.drag_stopped() {
+                    self.window_drag = None;
+                }
+                if drag.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
+
+                // Знак OverHUD, название и версия — по центру полосы.
+                let cy = rect.center().y;
+                let logo_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.left() + 23.0, cy),
+                    egui::vec2(20.0, 20.0),
+                );
+                draw_logo(painter, logo_rect, pal().accent, self.logo_tex.as_ref());
+                let title_galley = painter.layout_no_wrap(
+                    "OverHUD".to_owned(),
+                    egui::FontId::proportional(11.5),
+                    mix_color(pal().text, pal().muted, 0.08),
+                );
+                let title_x = logo_rect.right() + 8.0;
+                let title_w = title_galley.size().x;
+                painter.galley(
+                    egui::pos2(title_x, cy - title_galley.size().y * 0.5),
+                    title_galley,
+                    pal().text,
+                );
+                if rect.width() >= 520.0 {
+                    let version_x = title_x + title_w + 9.0;
+                    painter.line_segment(
+                        [
+                            egui::pos2(version_x, cy - 5.0),
+                            egui::pos2(version_x, cy + 5.0),
+                        ],
+                        egui::Stroke::new(1.0_f32, with_alpha(pal().border, 180)),
+                    );
+                    painter.text(
+                        egui::pos2(version_x + 9.0, cy),
+                        egui::Align2::LEFT_CENTER,
+                        format!("v{}", update::CURRENT_VERSION),
+                        egui::FontId::proportional(9.0),
+                        pal().muted_dim,
+                    );
+                }
+
+                // Кнопки управления окном.
+                let icon_idle = mix_color(pal().text, pal().muted, 0.35);
+                let text_strong = pal().text;
+                for (index, kind) in [
+                    TitleButton::Minimize,
+                    TitleButton::Maximize,
+                    TitleButton::Close,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let hit_rect = egui::Rect::from_min_size(
+                        egui::pos2(rect.right() - controls_w + index as f32 * button_w, rect.top()),
+                        egui::vec2(button_w, rect.height()),
+                    );
+                    let response = ui.interact(
+                        hit_rect,
+                        ui.id().with(("window_title_button", index)),
+                        egui::Sense::click(),
+                    );
+                    let hovered = response.hovered();
+                    let pressed = response.is_pointer_button_down_on();
+                    let visual_rect = hit_rect.shrink2(egui::vec2(4.0, 4.0));
+                    let rounding = egui::Rounding::same(6.0);
+                    match kind {
+                        TitleButton::Close => {
+                            if pressed {
+                                painter.rect_filled(
+                                    visual_rect,
+                                    rounding,
+                                    egui::Color32::from_rgb(158, 32, 32),
+                                );
+                            } else if hovered {
+                                painter.rect_filled(
+                                    visual_rect,
+                                    rounding,
+                                    egui::Color32::from_rgb(196, 43, 28),
+                                );
+                            }
+                        }
+                        _ => {
+                            if pressed {
+                                painter.rect_filled(
+                                    visual_rect,
+                                    rounding,
+                                    with_alpha(pal().text, if dark { 26 } else { 22 }),
+                                );
+                            } else if hovered {
+                                painter.rect_filled(
+                                    visual_rect,
+                                    rounding,
+                                    with_alpha(pal().text, if dark { 16 } else { 12 }),
+                                );
+                            }
+                        }
+                    }
+                    let icon_color = if matches!(kind, TitleButton::Close) && (hovered || pressed) {
+                        egui::Color32::WHITE
+                    } else if hovered {
+                        text_strong
+                    } else {
+                        icon_idle
+                    };
+                    let stroke = egui::Stroke::new(1.35_f32, icon_color);
+                    let c = hit_rect.center();
+                    match kind {
+                        TitleButton::Minimize => {
+                            painter.line_segment(
+                                [
+                                    egui::pos2(c.x - 5.0, c.y + 0.5),
+                                    egui::pos2(c.x + 5.0, c.y + 0.5),
+                                ],
+                                stroke,
+                            );
+                        }
+                        TitleButton::Maximize => {
+                            if maximized {
+                                // Два наложенных окна: переднее и видимая часть заднего.
+                                let front = egui::Rect::from_min_max(
+                                    egui::pos2(c.x - 4.5, c.y - 1.5),
+                                    egui::pos2(c.x + 2.5, c.y + 5.0),
+                                );
+                                painter.rect_stroke(front, egui::Rounding::same(1.0), stroke);
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(c.x - 2.0, c.y - 4.5),
+                                        egui::pos2(c.x + 4.5, c.y - 4.5),
+                                    ],
+                                    stroke,
+                                );
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(c.x + 4.5, c.y - 4.5),
+                                        egui::pos2(c.x + 4.5, c.y + 2.0),
+                                    ],
+                                    stroke,
+                                );
+                            } else {
+                                let box_rect = egui::Rect::from_min_max(
+                                    egui::pos2(c.x - 4.5, c.y - 4.5),
+                                    egui::pos2(c.x + 4.5, c.y + 4.5),
+                                );
+                                painter.rect_stroke(box_rect, egui::Rounding::same(1.0), stroke);
+                            }
+                        }
+                        TitleButton::Close => {
+                            let arm = 4.6;
+                            painter.line_segment(
+                                [
+                                    egui::pos2(c.x - arm, c.y - arm),
+                                    egui::pos2(c.x + arm, c.y + arm),
+                                ],
+                                stroke,
+                            );
+                            painter.line_segment(
+                                [
+                                    egui::pos2(c.x + arm, c.y - arm),
+                                    egui::pos2(c.x - arm, c.y + arm),
+                                ],
+                                stroke,
+                            );
+                        }
+                    }
+
+                    if response.clicked() {
+                        match kind {
+                            TitleButton::Minimize => {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                            }
+                            TitleButton::Maximize => {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                            }
+                            TitleButton::Close => {
+                                // Обычное закрытие окна: его перехватывает
+                                // update() и прячет окно в трей, сохраняя настройки.
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                    }
+                    if hovered {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                }
+            });
+    }
+
     fn left_panel(&mut self, ctx: &egui::Context) {
         let mut next_view: Option<ViewState> = None;
         let rail = rail_width(ctx);
@@ -2719,15 +3239,14 @@ impl SettingsApp {
             egui::pos2(card_rect.left() + 12.0, card_rect.top() + 12.0),
             egui::pos2(card_rect.right() - 12.0, card_rect.bottom() - 38.0),
         );
-        // Живая анимация превью: импульс выстрела и сжатие ADS идут
-        // тем же кодом, что и в оверлее.
+        // Живая анимация превью: импульс выстрела идёт тем же кодом,
+        // что и в оверлее.
         let now = ui.ctx().input(|input| input.time);
         let dt_ms = self
             .anim_last_time
             .map(|last| ((now - last) as f32 * 1000.0).clamp(0.0, 250.0))
             .unwrap_or(0.0);
         self.anim_last_time = Some(now);
-        self.anim.set_aiming(self.anim_hold_ads);
         let animation_enabled = self.crosshair.supports_animation();
         let pose = if animation_enabled {
             self.anim.advance(dt_ms, &self.crosshair.animation)
@@ -2790,9 +3309,7 @@ impl SettingsApp {
                 egui::FontId::proportional(9.0),
                 egui::Color32::from_rgba_unmultiplied(255, 255, 255, 120),
             );
-            let (state_label, state_color) = if self.anim_hold_ads {
-                (t("ADS"), egui::Color32::from_rgb(150, 210, 255))
-            } else if !pose.is_rest() {
+            let (state_label, state_color) = if !pose.is_rest() {
                 (t("Shot"), egui::Color32::from_rgb(255, 198, 132))
             } else {
                 (
@@ -2894,7 +3411,7 @@ impl SettingsApp {
         paint_card_highlight(ui.painter(), response.rect, 16.0);
     }
 
-    /// Анимация прицела: импульс выстрела и сжатие в режиме прицеливания.
+    /// Анимация прицела: импульс выстрела.
     fn controls_animation(&mut self, ui: &mut egui::Ui) {
         section_title(ui, t("Animation"));
         if !self.crosshair.supports_animation() {
@@ -2912,22 +3429,22 @@ impl SettingsApp {
         }
         {
             let anim = &mut self.crosshair.animation;
+            let precision = self.designer_mode.precision();
+            ui.add_space(2.0);
             ui.checkbox(
                 &mut anim.on_shot,
                 egui::RichText::new(t("Pulse on shot")).color(pal().text),
             );
             if anim.on_shot {
-                unit_slider(ui, t("Pulse gap"), &mut anim.shot_gap, 0.0..=40.0, 0.5);
-                slider_row(ui, t("Pulse duration"), &mut anim.shot_ms, 40.0..=600.0, 5.0, t(" ms"));
-            }
-            ui.add_space(4.0);
-            ui.checkbox(
-                &mut anim.on_ads,
-                egui::RichText::new(t("Shrink on ADS")).color(pal().text),
-            );
-            if anim.on_ads {
-                slider_row(ui, t("ADS scale"), &mut anim.ads_scale, 0.3..=1.0, 0.05, "×");
-                slider_row(ui, t("ADS transition"), &mut anim.ads_ms, 0.0..=600.0, 5.0, t(" ms"));
+                unit_slider(ui, t("Pulse gap"), &mut anim.shot_gap, 0.0..=40.0, precision);
+                slider_row(
+                    ui,
+                    t("Pulse duration"),
+                    &mut anim.shot_ms,
+                    40.0..=600.0,
+                    precision,
+                    t(" ms"),
+                );
             }
         }
         self.crosshair.animation = self.crosshair.animation.sanitized();
@@ -2938,20 +3455,8 @@ impl SettingsApp {
                 self.anim_last_time = None;
                 ui.ctx().request_repaint();
             }
-            let hold_label = if self.anim_hold_ads {
-                t("Release ADS")
-            } else {
-                t("Hold ADS")
-            };
-            if chip_button(ui, hold_label, self.anim_hold_ads).clicked() {
-                self.anim_hold_ads = !self.anim_hold_ads;
-                self.anim.set_aiming(self.anim_hold_ads);
-                self.anim_last_time = None;
-                ui.ctx().request_repaint();
-            }
             if ghost_button(ui, t("Idle"), 84.0).clicked() {
                 self.anim = AnimRuntime::new();
-                self.anim_hold_ads = false;
                 self.anim_last_time = None;
                 self.preview_slot = None;
             }
@@ -2959,7 +3464,7 @@ impl SettingsApp {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(t(
-                    "Pulse, ADS and their timing are stored with the crosshair and work on the overlay. Click the preview to test a shot.",
+                    "Pulse and its timing are stored with the crosshair and work on the overlay. Click the preview to test a shot.",
                 ))
                 .small()
                 .color(pal().muted_dim),
@@ -2970,6 +3475,7 @@ impl SettingsApp {
 
     /// Простой режим: одна основная форма и её главные размеры.
     fn controls_simple(&mut self, ui: &mut egui::Ui) {
+        let precision = DesignerMode::Simple.precision();
         section_title(ui, t("Shape"));
         let current = simple_kind_of(&self.crosshair);
         let mut picked: Option<SimpleKind> = None;
@@ -2993,30 +3499,30 @@ impl SettingsApp {
                         + cross.len_left
                         + cross.len_right)
                         / 4.0;
-                    if unit_slider(ui, t("Ray length"), &mut length, 0.0..=300.0, 0.5) {
+                    if unit_slider(ui, t("Ray length"), &mut length, 0.0..=300.0, precision) {
                         cross.len_top = length;
                         cross.len_bottom = length;
                         cross.len_left = length;
                         cross.len_right = length;
                     }
-                    unit_slider(ui, t("Thickness"), &mut cross.thickness, 0.5..=20.0, 0.1);
-                    unit_slider(ui, t("Gap from center"), &mut cross.gap, 0.0..=100.0, 0.5);
+                    unit_slider(ui, t("Thickness"), &mut cross.thickness, 0.5..=20.0, precision);
+                    unit_slider(ui, t("Gap from center"), &mut cross.gap, 0.0..=100.0, precision);
                 }
             }
             SimpleKind::Dot => {
                 if let Some(dot) = &mut self.crosshair.dot {
-                    unit_slider(ui, t("Radius"), &mut dot.radius, 0.5..=50.0, 0.5);
+                    unit_slider(ui, t("Radius"), &mut dot.radius, 0.5..=50.0, precision);
                 }
             }
             SimpleKind::Ring => {
                 if let Some(ring) = &mut self.crosshair.ring {
-                    unit_slider(ui, t("Radius"), &mut ring.radius, 2.0..=200.0, 1.0);
-                    unit_slider(ui, t("Thickness"), &mut ring.thickness, 0.5..=20.0, 0.1);
+                    unit_slider(ui, t("Radius"), &mut ring.radius, 2.0..=200.0, precision);
+                    unit_slider(ui, t("Thickness"), &mut ring.thickness, 0.5..=20.0, precision);
                 }
             }
             SimpleKind::Art => {
                 if let Some(art) = &mut self.crosshair.art {
-                    unit_slider(ui, t("Pixel size"), &mut art.pixel_size, 0.5..=8.0, 0.25);
+                    unit_slider(ui, t("Pixel size"), &mut art.pixel_size, 0.5..=8.0, precision);
                 }
                 let max_width = ui.available_width();
                 self.art_editor(ui, max_width);
@@ -3026,6 +3532,7 @@ impl SettingsApp {
 
     /// Расширенный режим: независимые слои, лучи, рисунок, положение.
     fn controls_advanced(&mut self, ui: &mut egui::Ui) {
+        let precision = DesignerMode::Advanced.precision();
         let base = primary_rgba(&self.crosshair);
         section_title(ui, t("Layers"));
         subsection_title(ui, t("Vector layers"));
@@ -3042,34 +3549,44 @@ impl SettingsApp {
             });
         }
         if let Some(cross) = &mut self.crosshair.cross {
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(t("Shape")).color(pal().muted));
-                ui.selectable_value(&mut cross.shape, CrossShape::Cross, t("Cross"));
-                ui.selectable_value(&mut cross.shape, CrossShape::T, t("T-Cross"));
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(egui::RichText::new(t("Shape")).small().color(pal().muted));
+                let mut shape = cross.shape;
+                if chip_button(ui, t("Cross"), shape == CrossShape::Cross).clicked() {
+                    shape = CrossShape::Cross;
+                }
+                if chip_button(ui, t("T-Cross"), shape == CrossShape::T).clicked() {
+                    shape = CrossShape::T;
+                }
+                cross.shape = shape;
             })
             .response
             .on_hover_text(t(
                 "Shape of the cross: Cross has four rays, T-Cross is a solid bar through the center with the stem pointing down.",
             ));
-            unit_slider(ui, t("Thickness"), &mut cross.thickness, 0.5..=20.0, 0.1);
-            unit_slider(ui, t("Gap from center"), &mut cross.gap, 0.0..=100.0, 0.5);
-            ui.add_space(2.0);
+            unit_slider(ui, t("Thickness"), &mut cross.thickness, 0.5..=20.0, precision);
+            unit_slider(ui, t("Gap from center"), &mut cross.gap, 0.0..=100.0, precision);
+            ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(t("Rays: checkbox shows the ray, slider sets its length"))
                     .small()
                     .color(pal().muted),
             );
-            ray_row(ui, t("Top"), &mut cross.top, &mut cross.len_top);
-            ray_row(ui, t("Bottom"), &mut cross.bottom, &mut cross.len_bottom);
-            ray_row(ui, t("Left"), &mut cross.left, &mut cross.len_left);
-            ray_row(ui, t("Right"), &mut cross.right, &mut cross.len_right);
+            ray_row(ui, t("Top"), &mut cross.top, &mut cross.len_top, precision);
+            ray_row(ui, t("Bottom"), &mut cross.bottom, &mut cross.len_bottom, precision);
+            ray_row(ui, t("Left"), &mut cross.left, &mut cross.len_left, precision);
+            ray_row(ui, t("Right"), &mut cross.right, &mut cross.len_right, precision);
+            ui.add_space(8.0);
             ui.checkbox(
                 &mut cross.round_caps,
                 egui::RichText::new(t("Round caps")).color(pal().text),
             );
+            ui.add_space(2.0);
             layer_color_row(ui, t("Cross color"), &mut cross.color);
         }
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
         // --- Точка ---------------------------------------------------------
         let mut dot_on = self.crosshair.dot.is_some();
@@ -3083,10 +3600,10 @@ impl SettingsApp {
             });
         }
         if let Some(dot) = &mut self.crosshair.dot {
-            unit_slider(ui, t("Radius"), &mut dot.radius, 0.5..=50.0, 0.5);
+            unit_slider(ui, t("Radius"), &mut dot.radius, 0.5..=50.0, precision);
             layer_color_row(ui, t("Dot color"), &mut dot.color);
         }
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
         // --- Кольцо --------------------------------------------------------
         let mut ring_on = self.crosshair.ring.is_some();
@@ -3100,11 +3617,11 @@ impl SettingsApp {
             });
         }
         if let Some(ring) = &mut self.crosshair.ring {
-            unit_slider(ui, t("Radius"), &mut ring.radius, 2.0..=200.0, 1.0);
-            unit_slider(ui, t("Thickness"), &mut ring.thickness, 0.5..=20.0, 0.1);
+            unit_slider(ui, t("Radius"), &mut ring.radius, 2.0..=200.0, precision);
+            unit_slider(ui, t("Thickness"), &mut ring.thickness, 0.5..=20.0, precision);
             layer_color_row(ui, t("Ring color"), &mut ring.color);
         }
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
         // --- Растровый слой: рисунок ---------------------------------------
         subsection_title(ui, t("Raster layers"));
@@ -3133,7 +3650,7 @@ impl SettingsApp {
             }
         }
         if let Some(art) = &mut self.crosshair.art {
-            unit_slider(ui, t("Pixel size"), &mut art.pixel_size, 0.5..=8.0, 0.25);
+            unit_slider(ui, t("Pixel size"), &mut art.pixel_size, 0.5..=8.0, precision);
             layer_color_row(ui, t("Art color"), &mut art.color);
         }
         if self.crosshair.art.is_some() {
@@ -3169,19 +3686,27 @@ impl SettingsApp {
             t("Offset X"),
             &mut self.crosshair.offset.0,
             -400.0..=400.0,
-            1.0,
+            precision,
         );
         unit_slider(
             ui,
             t("Offset Y"),
             &mut self.crosshair.offset.1,
             -400.0..=400.0,
-            1.0,
+            precision,
         );
         let mut rotation = self.crosshair.rotation;
-        if slider_row(ui, t("Rotation"), &mut rotation, -180.0..=180.0, 1.0, "°") {
+        if slider_row(
+            ui,
+            t("Rotation"),
+            &mut rotation,
+            -180.0..=180.0,
+            precision,
+            "°",
+        ) {
             self.crosshair.rotation = rotation;
         }
+        ui.add_space(4.0);
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
@@ -3197,12 +3722,15 @@ impl SettingsApp {
     /// Общие для обоих режимов параметры: цвет, прозрачность, яркость,
     /// обводка, точка в центре (в простом режиме) и кнопки сохранения.
     fn controls_appearance(&mut self, ui: &mut egui::Ui) {
+        let precision = self.designer_mode.precision();
         section_title(ui, t("Color & look"));
 
         let current = primary_color(&self.crosshair);
         let mut picked = current;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(9.0, 8.0);
             ui.label(egui::RichText::new(t("Color")).small().color(pal().muted));
+            ui.add_space(2.0);
             for palette in color_palette() {
                 let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
@@ -3226,7 +3754,7 @@ impl SettingsApp {
         }
 
         let mut opacity = opacity_percent(self.crosshair.opacity);
-        if slider_row(ui, t("Opacity"), &mut opacity, 0.0..=100.0, 1.0, "%") {
+        if slider_row(ui, t("Opacity"), &mut opacity, 0.0..=100.0, precision, "%") {
             self.crosshair.opacity = opacity_from_percent(opacity);
         }
 
@@ -3239,11 +3767,12 @@ impl SettingsApp {
             t("Brightness"),
             &mut brightness,
             BRIGHTNESS_MIN..=BRIGHTNESS_MAX,
-            5.0,
+            precision,
             "%",
         ) {
             self.crosshair.brightness = brightness;
         }
+        ui.add_space(3.0);
         ui.add(
             egui::Label::new(
                 egui::RichText::new(t("Brightness 100 % — the picked color as is; lower — darker, higher — lighter."))
@@ -3253,25 +3782,19 @@ impl SettingsApp {
             .wrap(),
         );
 
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         ui.checkbox(
             &mut self.crosshair.outline,
             egui::RichText::new(t("Outline")).color(pal().text),
         );
         if self.crosshair.outline {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(t("Outline color")).small().color(pal().muted));
-                let mut color = rgb_of(self.crosshair.outline_color);
-                if ui.color_edit_button_srgba(&mut color).changed() {
-                    self.crosshair.outline_color = [color.r(), color.g(), color.b(), 255];
-                }
-            });
+            layer_color_row(ui, t("Outline color"), &mut self.crosshair.outline_color);
             unit_slider(
                 ui,
                 t("Outline thickness"),
                 &mut self.crosshair.outline_thickness,
                 0.0..=5.0,
-                0.1,
+                precision,
             );
         }
 
@@ -3279,6 +3802,7 @@ impl SettingsApp {
         if self.designer_mode == DesignerMode::Simple
             && simple_kind_of(&self.crosshair) != SimpleKind::Dot
         {
+            ui.add_space(6.0);
             let mut dot_on = self.crosshair.dot.is_some();
             if ui
                 .checkbox(&mut dot_on, egui::RichText::new(t("Center dot")).color(pal().text))
@@ -3291,11 +3815,11 @@ impl SettingsApp {
                 });
             }
             if let Some(dot) = &mut self.crosshair.dot {
-                unit_slider(ui, t("Dot radius"), &mut dot.radius, 0.5..=30.0, 0.5);
+                unit_slider(ui, t("Dot radius"), &mut dot.radius, 0.5..=30.0, precision);
             }
         }
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.add(
             egui::Label::new(
                 egui::RichText::new(t("Changes are applied to the overlay immediately; press Save to Library to keep the preset."))
@@ -3605,12 +4129,6 @@ impl SettingsApp {
                     t("Next preset"),
                     self.config.hotkeys.cycle_preset.clone(),
                     t("Next preset hotkey"),
-                ),
-                (
-                    HotkeyField::Aim,
-                    t("Aim mode (ADS)"),
-                    self.config.hotkeys.aim.clone(),
-                    t("Aim mode hotkey"),
                 ),
             ];
             for (field, label, key, tooltip) in rows {
@@ -4129,6 +4647,7 @@ impl eframe::App for SettingsApp {
         if !self.dark_titlebar_done {
             self.dark_titlebar_done = true;
             center_settings_window(frame);
+            self.main_hwnd = hwnd_from_frame(frame).map(|hwnd| hwnd.0 as isize);
             if let (Some(tray), Some(hwnd)) = (&self.tray, hwnd_from_frame(frame)) {
                 tray.set_main_window(hwnd.0 as isize);
                 tray.set_context(ctx.clone());
@@ -4215,11 +4734,10 @@ impl eframe::App for SettingsApp {
             }
         }
 
-        // Заголовок окна следует за выбранной темой (в т.ч. после переключения).
+        // Оформление (включая цвета собственного заголовка) следует за темой.
         let current_theme = theme::theme();
         if self.titlebar_theme != Some(current_theme) {
             self.titlebar_theme = Some(current_theme);
-            apply_dark_title_bar(frame, current_theme.is_dark());
             configure_style(ctx);
         }
 
@@ -4232,8 +4750,11 @@ impl eframe::App for SettingsApp {
         // Раз в 250 мс обновляем состояние — чтобы подхватить переключение F8.
         ctx.request_repaint_after(Duration::from_millis(250));
 
+        // Полоса заголовка рисуется первой, чтобы занять верхнюю кромку окна.
+        self.title_bar(ctx);
         self.left_panel(ctx);
         self.top_panel(ctx);
+        self.window_resize_handles(ctx);
 
         let pad = content_padding(ctx);
 
@@ -4602,19 +5123,20 @@ fn brand(ui: &mut egui::Ui, logo: Option<&egui::TextureHandle>) {
         if dark { 64 } else { 42 },
     );
     draw_logo(ui.painter(), logo_rect, pal().accent, logo);
-    ui.add_space(9.0);
+    ui.add_space(11.0);
     ui.vertical(|ui| {
-        ui.add_space(if compact { 3.0 } else { 1.0 });
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.add_space(if compact { 2.0 } else { 0.5 });
         ui.label(
             egui::RichText::new("OVERHUD")
                 .strong()
-                .size(if compact { 13.0 } else { 15.0 })
+                .size(if compact { 13.5 } else { 15.5 })
                 .color(pal().text),
         );
         ui.label(
             egui::RichText::new("CROSSHAIR STUDIO")
-                .size(7.5)
-                .color(pal().muted_dim),
+                .size(if compact { 7.8 } else { 8.3 })
+                .color(pal().muted),
         );
     });
 }
@@ -4771,7 +5293,7 @@ fn accent_button_sized(ui: &mut egui::Ui, label: &str, width: f32, size: f32) ->
             .size(size)
             .strong()
             .color(pal().on_accent),
-        egui::vec2(width, 32.0),
+        egui::vec2(width, 34.0),
         accent_palette(),
     )
 }
@@ -4785,7 +5307,7 @@ fn ghost_button_sized(ui: &mut egui::Ui, label: &str, width: f32, size: f32) -> 
     soft_button(
         ui,
         egui::RichText::new(label).size(size).color(pal().text),
-        egui::vec2(width, 32.0),
+        egui::vec2(width, 34.0),
         ghost_palette(),
     )
 }
@@ -4799,60 +5321,94 @@ fn delete_button_sized(ui: &mut egui::Ui, label: &str, width: f32, size: f32) ->
     soft_button(
         ui,
         egui::RichText::new(label).size(size).color(pal().danger),
-        egui::vec2(width, 32.0),
+        egui::vec2(width, 34.0),
         delete_palette(),
     )
 }
 
 /// Заголовок секции внутри карточки Designer.
 fn section_title(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(14.0);
+    ui.add_space(16.0);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
         let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
         ui.painter().circle_filled(dot.center(), 2.6, pal().accent);
         ui.label(
             egui::RichText::new(title.to_uppercase())
                 .size(9.5)
                 .strong()
-                .color(mix_color(pal().text, pal().muted, 0.35)),
+                .color(mix_color(pal().text, pal().muted, 0.30)),
         );
     });
-    ui.add_space(3.0);
+    ui.add_space(5.0);
 }
 
 /// Подзаголовок внутри секции (например, «Векторные слои»).
 fn subsection_title(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(4.0);
+    ui.add_space(7.0);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         let (dot, _) = ui.allocate_exact_size(egui::vec2(5.0, 5.0), egui::Sense::hover());
         ui.painter().circle_filled(dot.center(), 2.0, pal().muted_dim);
         ui.label(
             egui::RichText::new(title.to_uppercase())
                 .size(9.0)
-                .color(pal().muted_dim),
+                .color(pal().muted),
         );
     });
-    ui.add_space(2.0);
+    ui.add_space(4.0);
 }
 
-/// Строка «подпись + ползунок» с единым форматированием.
+/// Строка «подпись + ползунок» с единым форматированием. Ползунок занимает
+/// всю доступную ширину карточки, чтобы длинные ряды не выглядели обрезанными.
 fn slider_row(
     ui: &mut egui::Ui,
     label: &str,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
-    step: f64,
+    precision: SliderPrecision,
     suffix: &str,
 ) -> bool {
-    ui.add_space(3.0);
+    ui.add_space(8.0);
     ui.label(egui::RichText::new(label).small().color(pal().muted));
+    ui.add_space(3.0);
+    let value_room = if precision.decimals >= 4 { 132.0 } else { 108.0 };
+    ui.spacing_mut().slider_width = (ui.available_width() - value_room).clamp(70.0, 620.0);
     ui.add(
         egui::Slider::new(value, range)
             .suffix(suffix)
-            .step_by(step)
-            .max_decimals(2),
+            .step_by(precision.step)
+            .max_decimals(precision.decimals)
+            .custom_formatter(move |value, _range| {
+                format_slider_number(value, precision.decimals)
+            }),
     )
     .changed()
+}
+
+/// Форматирует число с точностью до `max_decimals` знаков, убирая лишние
+/// нули справа: `11.5`, а не `11.50`; `8`, а не `8.0`. Точность сохраняется,
+/// пока она действительно нужна (например, `11.4963` в Extended).
+fn format_slider_number(value: f64, max_decimals: usize) -> String {
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    let max_decimals = max_decimals.min(8);
+    let mut text = format!("{value:.max_decimals$}");
+    if max_decimals > 0 {
+        if text.contains('.') {
+            while text.ends_with('0') {
+                text.pop();
+            }
+            if text.ends_with('.') {
+                text.pop();
+            }
+        }
+        if text == "-0" {
+            text = "0".to_owned();
+        }
+    }
+    text
 }
 
 /// Ползунок размера в условных единицах (не в пикселях).
@@ -4861,21 +5417,41 @@ fn unit_slider(
     label: &str,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
-    step: f32,
+    precision: SliderPrecision,
 ) -> bool {
-    slider_row(ui, label, value, range, step as f64, t(" u"))
+    slider_row(ui, label, value, range, precision, t(" u"))
 }
 
-/// Строка луча креста: галочка видимости + длина.
-fn ray_row(ui: &mut egui::Ui, label: &str, enabled: &mut bool, length: &mut f32) {
+/// Строка луча креста: галочка видимости + длина. Подписи выровнены по
+/// фиксированной колонке, поэтому ползунки всех лучей начинаются на одной оси.
+fn ray_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: &mut bool,
+    length: &mut f32,
+    precision: SliderPrecision,
+) {
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.checkbox(enabled, egui::RichText::new(label).color(pal().text));
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.allocate_ui_with_layout(
+            egui::vec2(88.0, 24.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.checkbox(enabled, egui::RichText::new(label).color(pal().text));
+            },
+        );
+        let value_room = if precision.decimals >= 4 { 132.0 } else { 108.0 };
+        ui.spacing_mut().slider_width = (ui.available_width() - value_room).clamp(70.0, 620.0);
         ui.add_enabled(
             *enabled,
             egui::Slider::new(length, 0.0..=300.0)
                 .suffix(t(" u"))
-                .step_by(0.5)
-                .max_decimals(2),
+                .step_by(precision.step)
+                .max_decimals(precision.decimals)
+                .custom_formatter(move |value, _range| {
+                    format_slider_number(value, precision.decimals)
+                }),
         );
     });
 }
@@ -4883,6 +5459,7 @@ fn ray_row(ui: &mut egui::Ui, label: &str, enabled: &mut bool, length: &mut f32)
 /// Строка «подпись + пикер цвета слоя» (цвет хранится в RGBA).
 fn layer_color_row(ui: &mut egui::Ui, label: &str, color: &mut [u8; 4]) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(egui::RichText::new(label).small().color(pal().muted));
         let mut picked = rgb_of(*color);
         if ui.color_edit_button_srgba(&mut picked).changed() {
@@ -5089,7 +5666,7 @@ fn library_card(
                         .strong()
                         .color(pal().muted_dim),
                 );
-                ui.add_space(2.0);
+                ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(&item.name)
@@ -5099,6 +5676,7 @@ fn library_card(
                     )
                     .wrap(),
                 );
+                ui.add_space(3.0);
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(if item.created.is_empty() {
@@ -5111,6 +5689,7 @@ fn library_card(
                     )
                     .wrap(),
                 );
+                ui.add_space(1.0);
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(summarize_crosshair(&item.crosshair))
@@ -5120,12 +5699,12 @@ fn library_card(
                     .wrap(),
                 );
 
-                ui.add_space(11.0);
-                let button_gap = 5.0;
+                ui.add_space(13.0);
+                let button_gap = 7.0;
                 let button_width = ((ui.available_width() - button_gap * 3.0) / 4.0).max(40.0);
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.spacing_mut().button_padding = egui::vec2(4.0, 5.0);
+                    ui.spacing_mut().button_padding = egui::vec2(4.0, 7.0);
                     ui.horizontal(|ui| {
                         if accent_button_sized(ui, t("Use"), button_width, 11.0).clicked() {
                             action.use_preset = true;
@@ -5479,6 +6058,48 @@ fn paint_preview_guides(painter: &egui::Painter, rect: egui::Rect) {
 // Тема и окно
 // ---------------------------------------------------------------------------
 
+/// Позиция курсора в физических пикселях экрана.
+#[cfg(windows)]
+fn win32_cursor_pos() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut point = POINT::default();
+    unsafe {
+        GetCursorPos(&mut point).ok()?;
+    }
+    Some((point.x, point.y))
+}
+
+/// Внешний прямоугольник окна (left, top, right, bottom) в физических пикселях.
+#[cfg(windows)]
+fn win32_window_rect(hwnd: windows::Win32::Foundation::HWND) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut rect = RECT::default();
+    unsafe {
+        GetWindowRect(hwnd, &mut rect).ok()?;
+    }
+    Some((rect.left, rect.top, rect.right, rect.bottom))
+}
+
+/// Перемещает/изменяет размер окна без активации и без изменения Z-порядка.
+#[cfg(windows)]
+fn win32_set_window_rect(hwnd: windows::Win32::Foundation::HWND, rect: (i32, i32, i32, i32)) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    let (left, top, right, bottom) = rect;
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            windows::Win32::Foundation::HWND::default(),
+            left,
+            top,
+            (right - left).max(1),
+            (bottom - top).max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 #[cfg(windows)]
 fn hwnd_from_frame(frame: &eframe::Frame) -> Option<windows::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -5488,29 +6109,6 @@ fn hwnd_from_frame(frame: &eframe::Frame) -> Option<windows::Win32::Foundation::
             win32.hwnd.get() as *mut core::ffi::c_void,
         )),
         _ => None,
-    }
-}
-
-/// Переключает тёмный/светлый заголовок окна Windows (DWM), чтобы рамка
-/// совпадала с выбранной темой приложения.
-#[cfg(windows)]
-fn apply_dark_title_bar(frame: &eframe::Frame, dark: bool) {
-    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-
-    let Some(hwnd) = hwnd_from_frame(frame) else {
-        return;
-    };
-    let enabled: i32 = if dark { 1 } else { 0 };
-    let result = unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &enabled as *const i32 as *const core::ffi::c_void,
-            std::mem::size_of::<i32>() as u32,
-        )
-    };
-    if let Err(error) = result {
-        eprintln!("[ui] title bar: {error}");
     }
 }
 
@@ -5582,9 +6180,6 @@ fn center_settings_window(frame: &eframe::Frame) {
         }
     }
 }
-
-#[cfg(not(windows))]
-fn apply_dark_title_bar(_frame: &eframe::Frame, _dark: bool) {}
 
 #[cfg(not(windows))]
 fn center_settings_window(_frame: &eframe::Frame) {}
@@ -6009,6 +6604,26 @@ mod tests {
         assert!(art.get(27, 5));
         assert!(art.get(4, 26));
         assert!(art.get(27, 26));
+    }
+
+    #[test]
+    fn slider_numbers_trim_trailing_zeros_but_keep_precision() {
+        use super::format_slider_number;
+
+        // Extended: вплоть до 4 знаков, без принудительных нулей справа.
+        assert_eq!(format_slider_number(2.0, 4), "2");
+        assert_eq!(format_slider_number(11.5, 4), "11.5");
+        assert_eq!(format_slider_number(11.5034, 4), "11.5034");
+        assert_eq!(format_slider_number(0.0001, 4), "0.0001");
+        assert_eq!(format_slider_number(-0.00001, 4), "0");
+        assert_eq!(format_slider_number(8.0, 4), "8");
+        // Simple: шаг 0.5, но целые значения не получают лишний «.0».
+        assert_eq!(format_slider_number(161.0, 1), "161");
+        assert_eq!(format_slider_number(8.5, 1), "8.5");
+        assert_eq!(format_slider_number(3.0, 1), "3");
+        // Отрицательные и особые значения.
+        assert_eq!(format_slider_number(-2.5, 4), "-2.5");
+        assert_eq!(format_slider_number(f64::NAN, 4), "NaN");
     }
 }
 

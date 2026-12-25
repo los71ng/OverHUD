@@ -37,10 +37,6 @@ fn default_hotkey_cycle() -> String {
     "F9".to_owned()
 }
 
-fn default_hotkey_aim() -> String {
-    "F10".to_owned()
-}
-
 fn default_nudge_step() -> f32 {
     1.0
 }
@@ -57,9 +53,6 @@ pub struct HotkeyCfg {
     /// Переключить пресет на следующий из библиотеки.
     #[serde(default = "default_hotkey_cycle")]
     pub cycle_preset: String,
-    /// Режим прицеливания (ADS): сжатие прицела и смена пресета.
-    #[serde(default = "default_hotkey_aim")]
-    pub aim: String,
     /// Шаг сдвига стрелками в условных единицах.
     #[serde(default = "default_nudge_step")]
     pub nudge_step: f32,
@@ -70,7 +63,6 @@ impl Default for HotkeyCfg {
         Self {
             toggle_visible: default_hotkey_toggle(),
             cycle_preset: default_hotkey_cycle(),
-            aim: default_hotkey_aim(),
             nudge_step: default_nudge_step(),
         }
     }
@@ -86,9 +78,6 @@ impl HotkeyCfg {
         }
         if vk_code(&self.cycle_preset).is_none() {
             self.cycle_preset = defaults.cycle_preset.clone();
-        }
-        if vk_code(&self.aim).is_none() {
-            self.aim = defaults.aim.clone();
         }
         self.nudge_step = if self.nudge_step.is_finite() {
             self.nudge_step.clamp(0.1, 100.0)
@@ -253,9 +242,6 @@ pub struct AppConfig {
     /// Горячие клавиши оверлея.
     #[serde(default)]
     pub hotkeys: HotkeyCfg,
-    /// Имя пресета из библиотеки, который включается в режиме прицеливания.
-    #[serde(default)]
-    pub aim_preset: Option<String>,
     /// Проверять обновления при запуске.
     #[serde(default = "default_true")]
     pub auto_update_check: bool,
@@ -281,7 +267,6 @@ impl Default for AppConfig {
             language: Language::default(),
             theme: Theme::default(),
             hotkeys: HotkeyCfg::default(),
-            aim_preset: None,
             auto_update_check: true,
             last_update_check: None,
             first_run_complete: false,
@@ -446,7 +431,6 @@ mod tests {
         config.language = Language::Russian;
         config.theme = Theme::Light;
         config.hotkeys.cycle_preset = "F7".to_owned();
-        config.aim_preset = Some("AWP".to_owned());
 
         let json = serde_json::to_string(&config).expect("сериализация");
         let parsed = parse_config(&json).expect("разбор");
@@ -456,7 +440,20 @@ mod tests {
         assert_eq!(parsed.language, Language::Russian);
         assert_eq!(parsed.theme, Theme::Light);
         assert_eq!(parsed.hotkeys.cycle_preset, "F7");
-        assert_eq!(parsed.aim_preset.as_deref(), Some("AWP"));
+    }
+
+    #[test]
+    fn legacy_aim_fields_are_ignored() {
+        let json = r#"{
+            "active_profile": "Default",
+            "profiles": { "Default": {"visible": true} },
+            "hotkeys": { "toggle_visible": "F6", "cycle_preset": "F7", "aim": "F10", "nudge_step": 2.0 },
+            "aim_preset": "AWP"
+        }"#;
+        let parsed = parse_config(json).expect("old config with aim fields must still parse");
+        assert_eq!(parsed.hotkeys.toggle_visible, "F6");
+        assert_eq!(parsed.hotkeys.cycle_preset, "F7");
+        assert_eq!(parsed.hotkeys.nudge_step, 2.0);
     }
 
     #[test]
@@ -543,13 +540,11 @@ mod tests {
         let mut cfg = HotkeyCfg {
             toggle_visible: "Nope".to_owned(),
             cycle_preset: "F7".to_owned(),
-            aim: "".to_owned(),
             nudge_step: f32::NAN,
         };
         cfg.normalize();
         assert_eq!(cfg.toggle_visible, "F8");
         assert_eq!(cfg.cycle_preset, "F7");
-        assert_eq!(cfg.aim, "F10");
         assert_eq!(cfg.nudge_step, 1.0);
     }
 }

@@ -221,15 +221,10 @@ pub fn ru(en: &str) -> &str {
         "Pulse on shot" => "Импульс при выстреле",
         "Pulse gap" => "Разлёт при выстреле",
         "Pulse duration" => "Длительность импульса",
-        "Shrink on ADS" => "Сжатие при прицеливании",
-        "ADS scale" => "Масштаб при прицеливании",
-        "ADS transition" => "Переход прицеливания",
         "ms" => "мс",
         "Preview shot" => "Тестовый выстрел",
-        "Hold ADS" => "Удерживать ADS",
-        "Release ADS" => "Отпустить ADS",
-        "Pulse, ADS and their timing are stored with the crosshair and work on the overlay."
-            => "Импульс, ADS и их тайминги хранятся вместе с прицелом и работают на оверлее.",
+        "Pulse and its timing are stored with the crosshair and work on the overlay. Click the preview to test a shot."
+            => "Импульс и его тайминги хранятся вместе с прицелом и работают на оверлее. Нажмите на превью, чтобы проверить выстрел.",
         "%" => "%",
         " u" => " у.е.",
 
@@ -254,10 +249,8 @@ pub fn ru(en: &str) -> &str {
         "Hotkeys" => "Горячие клавиши",
         "Hide / show overlay" => "Показать / скрыть оверлей",
         "Next preset" => "Следующий пресет",
-        "Aim mode (ADS)" => "Режим прицеливания (ADS)",
         "Arrows nudge the crosshair by the step in abstract units. Nudging works only outside Borderless Windowed mode."
             => "Стрелки сдвигают прицел на шаг в условных единицах. Сдвиг работает только вне режима Borderless Windowed.",
-        "Preset while aiming" => "Пресет при прицеливании",
         "None" => "Нет",
         "Press a key…" => "Нажмите клавишу…",
         "Click a key button and press the new key. Esc cancels."
@@ -336,8 +329,6 @@ pub fn ru(en: &str) -> &str {
         "parameters applied and shown on the overlay"
             => "параметры применены и сразу показаны на оверлее",
         "Preset «{}» selected by hotkey" => "Пресет «{}» выбран горячей клавишей",
-        "Aim mode: on" => "Прицеливание: вкл",
-        "Aim mode: off" => "Прицеливание: выкл",
         "Update available: v{}" => "Доступно обновление: v{}",
         "open the release page: {}" => "откройте страницу релиза: {}",
         "You are up to date" => "У вас последняя версия",
@@ -389,14 +380,11 @@ pub fn ru(en: &str) -> &str {
         "Profile" => "Профиль",
         "PREVIEW" => "ПРЕВЬЮ",
         "Shot" => "Выстрел",
-        "ADS" => "ADS",
         "Idle" => "Покой",
         "REAL-TIME PREVIEW" => "ЖИВОЕ ПРЕВЬЮ",
         "Preview the animation" => "Предпросмотр анимации",
-        "The preview plays the shot pulse and the ADS shrink exactly as the overlay does."
-            => "Превью проигрывает импульс выстрела и сжатие ADS точно так же, как оверлей.",
-        "Pulse, ADS and their timing are stored with the crosshair and work on the overlay. Click the preview to test a shot."
-            => "Импульс, ADS и их тайминги хранятся вместе с прицелом и работают на оверлее. Нажмите на превью, чтобы проверить выстрел.",
+        "The preview plays the shot pulse exactly as the overlay does."
+            => "Превью проигрывает импульс выстрела точно так же, как оверлей.",
         "Vector layers" => "Векторные слои",
         "Raster layers" => "Растровые слои",
         "No raster layers yet. Enable Pixel art to draw a 32×32 sprite."
@@ -406,16 +394,12 @@ pub fn ru(en: &str) -> &str {
             => "Крест / Т-крест, точка и кольцо — векторные примитивы. Пиксель-арт — растровый слой 32×32, который рисуется поверх вектора (точка в центре остаётся выше всех).",
         "Shape of the cross: Cross has four rays, T-Cross is a solid bar through the center with the stem pointing down."
             => "Форма креста: «Крест» — четыре луча, «Т-крест» — сплошная перекладина через центр и ножка, направленная вниз.",
-        "Aim preset" => "Пресет прицеливания",
-        "While aiming the overlay switches to this preset (and plays the ADS animation)."
-            => "При прицеливании оверлей переключается на этот пресет (и проигрывает ADS-анимацию).",
         "Press a key" => "Нажмите клавишу",
         "Click a key button, then press the new key. Esc cancels."
             => "Нажмите на кнопку с клавишей, затем введите новую. Esc — отмена.",
         "Press a key… (Esc to cancel)" => "Нажмите клавишу… (Esc — отмена)",
         "Hide / show overlay hotkey" => "Горячая клавиша показать / скрыть оверлей",
         "Next preset hotkey" => "Горячая клавиша следующего пресета",
-        "Aim mode hotkey" => "Горячая клавиша режима прицеливания",
         "Arrows" => "Стрелки",
         "Arrow keys" => "Стрелки",
         "Nudge step (units)" => "Шаг сдвига (у.е.)",
@@ -437,7 +421,6 @@ pub fn ru(en: &str) -> &str {
         "Pattern" => "Узор",
         "the update thread stopped" => "поток проверки обновлений остановлен",
         "Delete preset" => "Удалить пресет",
-        "Aim mode" => "Режим прицеливания",
         _ => en,
     }
 }

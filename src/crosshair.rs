@@ -237,14 +237,6 @@ fn default_shot_ms() -> f32 {
     140.0
 }
 
-fn default_ads_scale() -> f32 {
-    0.75
-}
-
-fn default_ads_ms() -> f32 {
-    180.0
-}
-
 /// Параметры анимации прицела (хранятся вместе с прицелом).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnimCfg {
@@ -257,15 +249,6 @@ pub struct AnimCfg {
     /// Длительность импульса в миллисекундах.
     #[serde(default = "default_shot_ms")]
     pub shot_ms: f32,
-    /// Сжатие при прицеливании (ADS).
-    #[serde(default = "default_true")]
-    pub on_ads: bool,
-    /// Масштаб прицела в режиме прицеливания, 1.0 — без изменений.
-    #[serde(default = "default_ads_scale")]
-    pub ads_scale: f32,
-    /// Длительность перехода в режим прицеливания и обратно, мс.
-    #[serde(default = "default_ads_ms")]
-    pub ads_ms: f32,
 }
 
 impl Default for AnimCfg {
@@ -274,9 +257,6 @@ impl Default for AnimCfg {
             on_shot: true,
             shot_gap: default_shot_gap(),
             shot_ms: default_shot_ms(),
-            on_ads: true,
-            ads_scale: default_ads_scale(),
-            ads_ms: default_ads_ms(),
         }
     }
 }
@@ -289,16 +269,6 @@ impl AnimCfg {
             self.shot_ms.clamp(20.0, 2000.0)
         } else {
             default_shot_ms()
-        };
-        self.ads_scale = if self.ads_scale.is_finite() {
-            self.ads_scale.clamp(0.1, 2.0)
-        } else {
-            default_ads_scale()
-        };
-        self.ads_ms = if self.ads_ms.is_finite() {
-            self.ads_ms.clamp(0.0, 2000.0)
-        } else {
-            default_ads_ms()
         };
         self
     }
@@ -336,8 +306,8 @@ impl AnimPose {
 }
 
 /// Вычисляет позу по времени: `shot_age` — мс с последнего выстрела
-/// (`None`, если импульса нет), `ads_t` — прогресс прицеливания 0..1.
-pub fn compute_pose(cfg: &AnimCfg, shot_age: Option<f32>, ads_t: f32) -> AnimPose {
+/// (`None`, если импульса нет).
+pub fn compute_pose(cfg: &AnimCfg, shot_age: Option<f32>) -> AnimPose {
     let cfg = cfg.sanitized();
     let mut pose = AnimPose::REST;
 
@@ -352,13 +322,6 @@ pub fn compute_pose(cfg: &AnimCfg, shot_age: Option<f32>, ads_t: f32) -> AnimPos
         }
     }
 
-    if cfg.on_ads {
-        let t = ads_t.clamp(0.0, 1.0);
-        // Плавная S-образная кривая.
-        let smooth = t * t * (3.0 - 2.0 * t);
-        pose.scale = 1.0 + (cfg.ads_scale - 1.0) * smooth;
-    }
-
     pose
 }
 
@@ -369,10 +332,6 @@ pub fn compute_pose(cfg: &AnimCfg, shot_age: Option<f32>, ads_t: f32) -> AnimPos
 pub struct AnimRuntime {
     /// Сколько миллисекунд прошло с последнего выстрела (`None` — импульса нет).
     shot_age: Option<f32>,
-    /// Цель по прицеливанию: `true` — прицеливаемся.
-    aiming: bool,
-    /// Текущий прогресс прицеливания 0..1.
-    ads_t: f32,
 }
 
 impl AnimRuntime {
@@ -385,21 +344,9 @@ impl AnimRuntime {
         self.shot_age = Some(0.0);
     }
 
-    /// Включает или выключает режим прицеливания.
-    pub fn set_aiming(&mut self, aiming: bool) {
-        self.aiming = aiming;
-    }
-
-    pub fn is_aiming(&self) -> bool {
-        self.aiming
-    }
-
     /// Идёт ли сейчас анимация (нужен ли таймер/перерисовка).
     pub fn is_animating(&self, cfg: &AnimCfg) -> bool {
-        let shot = cfg.on_shot && self.shot_age.is_some();
-        let ads_target = if self.aiming { 1.0 } else { 0.0 };
-        let ads = cfg.on_ads && (self.ads_t - ads_target).abs() > 1e-4;
-        shot || ads
+        cfg.on_shot && self.shot_age.is_some()
     }
 
     /// Продвигает анимацию на `dt_ms` миллисекунд и возвращает позу.
@@ -418,26 +365,13 @@ impl AnimRuntime {
             }
         }
 
-        let target = if self.aiming { 1.0 } else { 0.0 };
-        if cfg_sane.ads_ms <= 0.0 || !cfg_sane.on_ads {
-            self.ads_t = if cfg_sane.on_ads { target } else { 0.0 };
-        } else if (self.ads_t - target).abs() > 1e-4 {
-            let step = dt / cfg_sane.ads_ms;
-            self.ads_t = if self.ads_t < target {
-                (self.ads_t + step).min(target)
-            } else {
-                (self.ads_t - step).max(target)
-            };
-        }
-
-        compute_pose(&cfg_sane, self.shot_age, self.ads_t)
+        compute_pose(&cfg_sane, self.shot_age)
     }
 
     /// Текущая поза без продвижения времени.
     pub fn pose(&self, cfg: &AnimCfg) -> AnimPose {
         let cfg_sane = cfg.sanitized();
-        let t = if cfg_sane.on_ads { self.ads_t } else { 0.0 };
-        compute_pose(&cfg_sane, self.shot_age, t)
+        compute_pose(&cfg_sane, self.shot_age)
     }
 }
 
@@ -694,11 +628,11 @@ impl Crosshair {
     ///
     /// Импульс выстрела увеличивает зазор креста, масштаб умножает все
     /// размеры слоёв, `rot_extra` добавляется к повороту, а `opacity_mul`
-    /// ???????????? ?? ???? ?????? ????????.
+    /// уменьшает прозрачность.
     ///
-    /// ??????? ???????? ? ?????? ADS ??????????? ?????? ? ???????? ??????
-    /// ? ??????. ??? ?-??????, ????????? ????? ? ???????-???? ????????
-    /// ????????? ? ??? ?????? ?????? ?? ?????.
+    /// Анимируются только прицелы с видимым крестом или кольцом: точка,
+    /// пиксель-арт и смещение от импульса не двигаются, чтобы не мешать
+    /// прицеливанию.
     pub fn supports_animation(&self) -> bool {
         if let Some(cross) = &self.cross {
             if cross.thickness > 0.0 {
@@ -751,11 +685,7 @@ impl Crosshair {
         let anim = self.animation.sanitized();
         let pose = AnimPose {
             gap_extra: if anim.on_shot { anim.shot_gap } else { 0.0 },
-            scale: if anim.on_ads {
-                anim.ads_scale.max(1.0)
-            } else {
-                1.0
-            },
+            scale: 1.0,
             rot_extra: 0.0,
             opacity_mul: 1.0,
         };
@@ -1597,7 +1527,6 @@ mod tests {
         crosshair.dot = Some(DotCfg::default());
         crosshair.ring = Some(RingCfg::default());
         crosshair.animation.shot_gap = 7.0;
-        crosshair.animation.ads_scale = 0.6;
         if let Some(cross) = &mut crosshair.cross {
             cross.shape = CrossShape::T;
         }
@@ -1881,14 +1810,11 @@ mod tests {
     }
 
     #[test]
-    fn animation_pose_pulses_gap_and_ads_scales() {
+    fn animation_pose_pulses_gap() {
         let cfg = AnimCfg {
             on_shot: true,
             shot_gap: 4.0,
             shot_ms: 100.0,
-            on_ads: true,
-            ads_scale: 0.5,
-            ads_ms: 100.0,
         };
         let mut rt = AnimRuntime::new();
         assert!(rt.pose(&cfg).is_rest());
@@ -1899,16 +1825,6 @@ mod tests {
         assert!((mid.gap_extra - 1.0).abs() < 1e-4);
         let end = rt.advance(60.0, &cfg);
         assert!(end.is_rest());
-        assert!(!rt.is_animating(&cfg));
-
-        rt.set_aiming(true);
-        assert!(rt.is_animating(&cfg));
-        let start = rt.advance(0.0, &cfg);
-        assert!((start.scale - 1.0).abs() < 1e-4);
-        let mid = rt.advance(50.0, &cfg);
-        assert!((mid.scale - 0.75).abs() < 1e-4);
-        let done = rt.advance(60.0, &cfg);
-        assert!((done.scale - 0.5).abs() < 1e-4);
         assert!(!rt.is_animating(&cfg));
 
         // Поза применяется к геометрии: зазор и масштаб.
@@ -1926,6 +1842,15 @@ mod tests {
         assert!((cross.thickness - 4.0).abs() < 1e-4);
         assert!((posed.rotation - 10.0).abs() < 1e-4);
         assert_eq!(posed.opacity, 100);
+    }
+
+    #[test]
+    fn legacy_ads_animation_fields_are_ignored() {
+        let json = r#"{"on_shot":true,"shot_gap":5.0,"shot_ms":120.0,"on_ads":true,"ads_scale":0.5,"ads_ms":180.0}"#;
+        let cfg: AnimCfg = serde_json::from_str(json).expect("old animation fields must parse");
+        assert!(cfg.on_shot);
+        assert_eq!(cfg.shot_gap, 5.0);
+        assert_eq!(cfg.shot_ms, 120.0);
     }
 
     #[test]
@@ -1948,13 +1873,11 @@ mod tests {
         c.animation = AnimCfg {
             on_shot: true,
             shot_gap: 3.0,
-            on_ads: true,
-            ads_scale: 0.5,
             ..AnimCfg::default()
         };
         assert!(c.supports_animation());
         assert!((c.extent_units() - 22.0).abs() < 1e-4);
-        // T-cross reacts to the shot pulse and ADS scale just like a normal cross.
+        // T-cross reacts to the shot pulse just like a normal cross.
         assert!((c.extent_units_with_animation() - 25.0).abs() < 1e-4);
         let posed = c
             .posed(AnimPose {
