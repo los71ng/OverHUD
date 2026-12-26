@@ -275,6 +275,26 @@ pub fn ru(en: &str) -> &str {
         "Last checked: {}" => "Последняя проверка: {}",
         "Never" => "Никогда",
         "Auto-update check is disabled." => "Автопроверка обновлений отключена.",
+        "Update available: v{} — download and install it right here."
+            => "Доступно обновление: v{} — его можно скачать и установить прямо здесь.",
+        "open Settings to download and install it"
+            => "откройте «Настройки», чтобы скачать и установить его",
+        "Download v{}" => "Скачать v{}",
+        "Downloads the setup installer and installs the update automatically"
+            => "Скачивает установщик и автоматически устанавливает обновление",
+        "Downloading update v{}…" => "Загрузка обновления v{}…",
+        "{} of {} MB" => "{} из {} МБ",
+        "{} MB received" => "получено {} МБ",
+        "Installing update v{}… OverHUD will restart automatically."
+            => "Установка обновления v{}… OverHUD автоматически перезапустится.",
+        "Update download failed: {}" => "Не удалось скачать обновление: {}",
+        "This release has no setup installer to download"
+            => "В этом релизе нет установщика для скачивания",
+        "Could not download the update" => "Не удалось скачать обновление",
+        "the update download thread stopped"
+            => "поток загрузки обновления остановился",
+        "Could not start the update installer"
+            => "Не удалось запустить установщик обновления",
         "Danger zone" => "Опасная зона",
         "Reset all settings" => "Сбросить все настройки",
         "Resets the crosshair and overlay options to defaults; saved presets in My Library are kept."

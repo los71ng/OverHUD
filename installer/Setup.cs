@@ -32,15 +32,15 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("OverHUD installer")]
 [assembly: AssemblyProduct("OverHUD")]
 [assembly: AssemblyCompany("OverHUD")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 static class Program
 {
     public const string AppName = "OverHUD";
     public const string AppExe = "overhud.exe";
     public const string UninstallExe = "uninstall.exe";
-    public const string Version = "1.1.1";
+    public const string Version = "1.1.2";
     public const string RegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD";
     public const string PayloadResource = "OverHUDPayload";
     public const string AppProcessName = "overhud";
@@ -49,6 +49,7 @@ static class Program
     static int Main(string[] args)
     {
         bool silent = HasArg(args, "/S") || HasArg(args, "/silent") || HasArg(args, "--silent");
+        bool restart = HasArg(args, "/R") || HasArg(args, "/restart") || HasArg(args, "--restart");
         bool uninstall = HasArg(args, "/uninstall") || HasArg(args, "--uninstall") || IsUninstallerName();
         string dirArg = ArgValue(args, "/D=") ?? ArgValue(args, "--dir=");
 
@@ -65,7 +66,8 @@ static class Program
         {
             try
             {
-                Installer.Install(defaultDir, true, false, null);
+                // /R relaunches the installed app after a silent update.
+                Installer.Install(defaultDir, true, restart, null);
                 return 0;
             }
             catch (Exception error)

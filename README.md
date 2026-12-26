@@ -12,7 +12,7 @@ Rust · egui 0.29 (wgpu/DX12 + glow) · WinAPI layered window · tiny-skia
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0a84ff?style=flat-square&logo=windows&logoColor=white)](#)
 [![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust&logoColor=white)](#)
 [![egui](https://img.shields.io/badge/egui-0.29-ff5c7a?style=flat-square)](#)
-[![Version](https://img.shields.io/badge/version-1.1.1-00b894?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-1.1.2-00b894?style=flat-square)](#)
 
 <a href="#features">Features</a> ·
 <a href="#screenshots">Screenshots</a> ·
@@ -55,7 +55,7 @@ Rust · egui 0.29 (wgpu/DX12 + glow) · WinAPI layered window · tiny-skia
 
 ### 🪟 Window, tray, and startup
 
-* **Installer (setup).** `OverHUD-Setup-1.1.1.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.1.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
+* **Installer (setup).** `OverHUD-Setup-1.1.2.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.2.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
 * **Tray and single instance.** After installation the app lives in the system tray with its own icon. The first launch opens the settings window; subsequent launches start directly in the tray, and running the exe again does not create a second instance — it wakes the already running window. The tray menu shows the active crosshair name and quick actions: hide/show overlay, next preset, open settings/hotkeys, exit.
 * **Modern interface.** Dark (“aurora”) and light (“porcelain”) themes with automatic switching of all elements. Cards with 16 px rounding, soft shadows, and a top highlight; smooth radial glow without banding; accent pill headings; chip buttons with hover and press feedback (10 px rounding); smooth sliders, toggles, and switches. The theme changes on the fly without restarting and without renderer crashes. Modal dialogs dim the background and block clicks from reaching the window underneath.
 * **Custom title bar and window controls.** The window is undecorated: the title bar with logo, name, and version is drawn in the active theme colors and looks the same in dark and light themes. The title bar can be dragged; double-click maximizes and restores the window; buttons minimize, maximize/restore, and hide the window to the tray; edges and corners resize the window (with a minimum size clamp), and dragging a maximized window cleanly restores it and keeps moving with the cursor.
@@ -65,7 +65,7 @@ Rust · egui 0.29 (wgpu/DX12 + glow) · WinAPI layered window · tiny-skia
 ### ⚙️ Settings and updates
 
 * **Theme, language, and hotkeys.** Dark/light theme, English/Russian language, default global hotkeys: F8 (show/hide overlay), F9 (next preset). Rebind in Settings → Hotkeys; the same section sets the crosshair nudge step for arrow keys (arrow keys work outside Borderless Windowed mode).
-* **Update check** via GitHub Releases (WinHTTP/HTTPS): enabled in settings; network errors do not break the app.
+* **Automatic update download and install** via GitHub Releases (WinHTTP/HTTPS): enabled in settings; network errors do not break the app. When a newer release has a setup installer, the app downloads it in the background with progress, verifies the file and runs `OverHUD-Setup-<version>.exe /S /R`, which installs the update and relaunches OverHUD.
 * **Borderless Windowed mode** (enabled by default): the crosshair is always centered, and the custom offset from Designer is ignored.
 
 ---
@@ -84,13 +84,13 @@ Rust · egui 0.29 (wgpu/DX12 + glow) · WinAPI layered window · tiny-skia
 <a id="install"></a>
 ## 📦 Installation
 
-Run `OverHUD-Setup-1.1.1.exe`:
+Run `OverHUD-Setup-1.1.2.exe`:
 
 * the default installation folder is `%LOCALAPPDATA%\Programs\OverHUD`;
 * Start menu and desktop shortcuts are created;
 * an entry is written to the registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD`) for uninstalling via “Apps & features”;
 * `uninstall.exe` in the installation folder removes the app, shortcuts, and registry entry (settings in `%APPDATA%\crosshair-overlay` remain);
-* when upgrading over a running version, the installer closes the old copy automatically.
+* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.2.exe /S /R` relaunch OverHUD after installation.
 
 On first launch the settings window opens; on later launches the app stays in the tray. You can open the window from the tray icon menu or by launching `overhud.exe` again.
 
@@ -100,7 +100,7 @@ On first launch the settings window opens; on later launches the app stays in th
 powershell -ExecutionPolicy Bypass -File .\build-setup.ps1
 ```
 
-The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is `dist\OverHUD-Setup-1.1.1.exe` and an updated `OverHUD.exe` in the project root.
+The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.2.exe` (no portable build is produced).
 
 ---
 
@@ -304,7 +304,8 @@ crosshair-overlay/
 │   ├── rustc-wrapper.c       # rustc wrapper source (adds MinGW to PATH)
 │   └── rustc-wrapper.exe     # compiled wrapper (gcc -O2 -municode)
 ├── vendor/pollster/          # pollster 0.4.0 as 0.3.0 for offline builds
-├── assets/                   # logo (logo.png, logo.ico, logo.rgba)
+├── assets/                   # logo (logo.png, logo.ico, logo.rgba, logo.rc)
+├── build.rs                  # compiles assets/logo.rc with windres to embed the app icon
 ├── docs/screenshots/         # UI screenshots for README
 ├── src/
 │   ├── main.rs               # overlay + settings window startup, wgpu → glow fallback, tray
@@ -314,7 +315,7 @@ crosshair-overlay/
 │   ├── tray.rs               # tray icon, menu, single instance, window wake-up
 │   ├── theme.rs              # dark and light theme palettes
 │   ├── i18n.rs               # English and Russian strings
-│   ├── update.rs             # update check via GitHub Releases (WinHTTP)
+│   ├── update.rs             # update check, background setup download and launch (WinHTTP)
 │   └── settings_ui.rs        # egui UI: library, Designer, Settings, themes
 ├── installer/
 │   └── Setup.cs              # C# installer/uninstaller (WinForms, .NET Framework 4.x)
@@ -342,7 +343,7 @@ All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`
 <a id="tests"></a>
 ## 🧪 Tests
 
-`cargo test --offline` — **67 tests**:
+`cargo test --offline` — **69 tests**:
 
 * rendering and centering: the center of mass of opaque pixels coincides with the center for 1920×1080, 1366×768, 1280×720, 2560×1440, 3840×2160, 1365×769, 1600×900, 3440×1440, 1024×768, 800×600, and for odd thickness 1 u;
 * settings window auto-scaling: the layout fits entirely in the work area on 1365×769, 1366×768, 1600×900, 1920×1080, 2560×1440, 3440×1440, and 3840×2160, at 125–200 % DPI, and zoom is clamped to 0.65×–1.5× on tiny and huge screens;
@@ -354,7 +355,8 @@ All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`
 * import/export: copied JSON contains no links/names/dates; bare `Crosshair`, old Share links, and old presets are read;
 * library: new format, reading the old flat format, broken colors/types, empty starter library;
 * config: migration of the old single crosshair, defaults;
-* tray: quick actions (visibility, next preset), active crosshair name, exit request.
+* tray: quick actions (visibility, next preset), active crosshair name, exit request;
+* updates: version comparison, release JSON parsing, setup asset selection (HTTPS only), download path sanitizing, URL splitting.
 
 ---
 

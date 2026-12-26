@@ -68,6 +68,33 @@ fn clamp_value(value: f32, min: f32, max: f32) -> f32 {
     value.max(min).min(max)
 }
 
+/// Width of a single line of text in the current egui fonts.
+fn measure_text(ctx: &egui::Context, text: &str, size: f32) -> f32 {
+    ctx.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::proportional(size),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+    })
+}
+
+/// Approximate width of the brand block in the top bar.
+fn brand_width(ctx: &egui::Context) -> f32 {
+    let width = ctx.screen_rect().width();
+    if width < 430.0 {
+        return 36.0;
+    }
+    let compact = width < 620.0;
+    let size = if compact { 34.0 } else { 40.0 };
+    let name = measure_text(ctx, "OVERHUD", if compact { 13.5 } else { 15.5 });
+    let sub = measure_text(ctx, "CROSSHAIR STUDIO", if compact { 7.8 } else { 8.3 });
+    size + 11.0 + name.max(sub) + 6.0
+}
+
 /// Left rail width: narrower on narrow windows.
 fn rail_width(ctx: &egui::Context) -> f32 {
     if ctx.screen_rect().width() < 680.0 {
@@ -946,11 +973,22 @@ fn card_title(ui: &mut egui::Ui, title: &str) {
         let (bar, _) = ui.allocate_exact_size(egui::vec2(4.0, 16.0), egui::Sense::hover());
         ui.painter()
             .rect_filled(bar, egui::Rounding::same(2.0), pal().accent);
-        ui.label(
-            egui::RichText::new(title)
-                .strong()
-                .size(16.0)
-                .color(pal().text),
+        // Wrap long titles on narrow cards instead of clipping them.
+        let width = ui.available_width().max(40.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 0.0),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(title)
+                            .strong()
+                            .size(16.0)
+                            .color(pal().text),
+                    )
+                    .wrap(),
+                );
+            },
         );
     });
 }
@@ -1286,7 +1324,11 @@ pub struct SettingsApp {
     card_previews: HashMap<usize, PreviewSlot>,
     /// Channel for background update checks.
     update_rx: Option<StdReceiver<anyhow::Result<Option<update::UpdateInfo>>>>,
-    /// Update check state for the Settings tab.
+    /// Channel for the background update installer download.
+    update_download_rx: Option<StdReceiver<update::DownloadEvent>>,
+    /// Last update offered by a successful check (used for retrying a download).
+    last_update_info: Option<update::UpdateInfo>,
+    /// Update check and download state for the Settings tab.
     update_state: UpdateState,
     /// Whether the current check was started manually (then show a notification).
     update_manual: bool,
@@ -1334,13 +1376,22 @@ enum HotkeyField {
     Cycle,
 }
 
-/// Update check state.
+/// Update check and installer download state.
 enum UpdateState {
     Idle,
     Checking,
     UpToDate,
     Available(update::UpdateInfo),
+    Downloading {
+        info: update::UpdateInfo,
+        received: u64,
+        total: Option<u64>,
+    },
+    Installing {
+        version: String,
+    },
     Failed(String),
+    DownloadFailed(String),
 }
 
 /// Size and pixels of the OverHUD logo (RGBA, no PNG decoder in dependencies).
@@ -1659,6 +1710,8 @@ impl SettingsApp {
             preview_slot: None,
             card_previews: HashMap::new(),
             update_rx,
+            update_download_rx: None,
+            last_update_info: None,
             update_state,
             update_manual: false,
             hotkey_capture: None,
@@ -1744,14 +1797,21 @@ impl SettingsApp {
                 self.update_manual = false;
                 match result {
                     Ok(Some(info)) => {
+                        let hint = if info.has_download() {
+                            t("open Settings to download and install it").to_owned()
+                        } else {
+                            tf("open the release page: {}", &[&info.url])
+                        };
                         self.notify_card(
                             ctx,
                             tf("Update available: v{}", &[&info.version]),
-                            tf("open the release page: {}", &[&info.url]),
+                            hint,
                         );
+                        self.last_update_info = Some(info.clone());
                         self.update_state = UpdateState::Available(info);
                     }
                     Ok(None) => {
+                        self.last_update_info = None;
                         self.update_state = UpdateState::UpToDate;
                         if manual {
                             self.notify(ctx, t("You are up to date"));
@@ -1779,6 +1839,111 @@ impl SettingsApp {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.update_rx = None;
                 self.update_state = UpdateState::Failed(t("the update thread stopped").to_owned());
+            }
+        }
+    }
+
+    /// Starts downloading the setup installer of the available update.
+    fn start_update_download(&mut self, ctx: &egui::Context, info: update::UpdateInfo) {
+        let Some(url) = info.asset_url.clone() else {
+            self.notify(
+                ctx,
+                t("This release has no setup installer to download"),
+            );
+            return;
+        };
+        if self.update_download_rx.is_some() {
+            return;
+        }
+        self.update_download_rx = Some(update::spawn_update_download(
+            &info.version,
+            &url,
+            info.asset_size,
+        ));
+        self.update_state = UpdateState::Downloading {
+            info,
+            received: 0,
+            total: None,
+        };
+        ctx.request_repaint();
+    }
+
+    /// Takes progress and the final result of the background installer download.
+    fn poll_update_download(&mut self, ctx: &egui::Context) {
+        if self.update_download_rx.is_none() {
+            return;
+        }
+        let event = match self.update_download_rx.as_ref() {
+            Some(rx) => rx.try_recv(),
+            None => return,
+        };
+        match event {
+            Ok(update::DownloadEvent::Progress { received, total }) => {
+                if let UpdateState::Downloading {
+                    received: current,
+                    total: current_total,
+                    ..
+                } = &mut self.update_state
+                {
+                    *current = received;
+                    *current_total = total;
+                }
+                ctx.request_repaint();
+            }
+            Ok(update::DownloadEvent::Finished(result)) => {
+                self.update_download_rx = None;
+                match result {
+                    Ok(path) => self.launch_downloaded_installer(ctx, &path),
+                    Err(message) => {
+                        eprintln!("[update] download failed: {message}");
+                        self.notify_card(
+                            ctx,
+                            t("Could not download the update"),
+                            message.clone(),
+                        );
+                        self.update_state = UpdateState::DownloadFailed(message);
+                    }
+                }
+                ctx.request_repaint();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_download_rx = None;
+                let message = t("the update download thread stopped").to_owned();
+                self.notify_card(ctx, t("Could not download the update"), message.clone());
+                self.update_state = UpdateState::DownloadFailed(message);
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Runs the downloaded setup silently; it installs the new version, restarts
+    /// OverHUD and the current process exits.
+    fn launch_downloaded_installer(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        let version = match &self.update_state {
+            UpdateState::Downloading { info, .. } => info.version.clone(),
+            UpdateState::Available(info) => info.version.clone(),
+            _ => String::new(),
+        };
+        // Persist the settings before leaving: the installer restarts the app.
+        if let Err(error) = self.persist_config() {
+            eprintln!("[ui] could not save config.json before updating: {error:#}");
+        }
+        match std::process::Command::new(path).args(["/S", "/R"]).spawn() {
+            Ok(_) => {
+                self.update_state = UpdateState::Installing { version };
+                // The setup closes the running app itself before replacing the
+                // exe; exiting now avoids a race and releases the single-instance lock.
+                self.exiting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.request_repaint();
+            }
+            Err(error) => {
+                let message = format!("could not start the setup: {error}");
+                self.notify_card(ctx, t("Could not start the update installer"), message.clone());
+                self.update_state = UpdateState::DownloadFailed(message);
             }
         }
     }
@@ -2859,8 +3024,83 @@ impl SettingsApp {
         let dark = theme::theme().is_dark();
         let overlay_label = mix_color(pal().text, pal().muted, 0.35);
 
+        // Decide whether the brand, overlay switch and tab actions fit in one
+        // row; on narrow windows the actions move to a second row instead of
+        // being hidden or overlapping the brand.
+        #[derive(Clone, Copy)]
+        enum TopAction {
+            Insert,
+            Save,
+            Reset,
+            Copy,
+        }
+
+        let actions: Vec<(TopAction, &str)> = if designer {
+            let mut actions = Vec::new();
+            if show_save {
+                actions.push((TopAction::Save, t("Save to Library")));
+            }
+            if show_reset {
+                actions.push((TopAction::Reset, t("Reset")));
+            }
+            if show_copy {
+                actions.push((TopAction::Copy, t("Copy")));
+            }
+            actions
+        } else if show_insert {
+            vec![(TopAction::Insert, t("Insert"))]
+        } else {
+            Vec::new()
+        };
+        let action_pad = ctx.style().spacing.button_padding.x * 2.0 + 8.0;
+        let action_widths: Vec<f32> = actions
+            .iter()
+            .map(|(_, label)| measure_text(ctx, &label.to_uppercase(), 9.0) + action_pad)
+            .collect();
+        let actions_width: f32 = action_widths.iter().sum::<f32>()
+            + 6.0 * actions.len().saturating_sub(1) as f32;
+        // The top bar lives to the right of the navigation rail.
+        let header_available = (ctx.screen_rect().width() - rail_width(ctx) - 44.0).max(0.0);
+        let compact_top = narrow || (designer && ctx.screen_rect().width() < 880.0);
+        let two_rows = compact_top
+            && !actions.is_empty()
+            && brand_width(ctx) + 72.0 + actions_width + 30.0 > header_available;
+        // Group the actions into the minimum number of rows that fit the header.
+        let mut action_row_groups: Vec<Vec<usize>> = if two_rows {
+            vec![Vec::new()]
+        } else {
+            vec![(0..actions.len()).collect()]
+        };
+        if two_rows {
+            let mut row_width = 0.0_f32;
+            for (index, width) in action_widths.iter().enumerate() {
+                let last_is_empty = action_row_groups
+                    .last()
+                    .map(|row| row.is_empty())
+                    .unwrap_or(true);
+                if !last_is_empty && row_width + 6.0 + *width > header_available {
+                    action_row_groups.push(vec![index]);
+                    row_width = *width;
+                } else {
+                    if !last_is_empty {
+                        row_width += 6.0;
+                    }
+                    if let Some(row) = action_row_groups.last_mut() {
+                        row.push(index);
+                    }
+                    row_width += *width;
+                }
+            }
+        }
+        let action_rows = action_row_groups.len();
+        let bar_height = if two_rows {
+            TOP_HEIGHT + 38.0 + (action_rows as f32 - 1.0) * 38.0
+        } else {
+            TOP_HEIGHT
+        };
+
         egui::TopBottomPanel::top("top_bar")
-            .exact_height(TOP_HEIGHT)
+            .exact_height(bar_height)
             .show_separator_line(false)
             .frame(
                 egui::Frame::none()
@@ -2870,10 +3110,44 @@ impl SettingsApp {
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
 
-                let compact_top =
-                    narrow || (designer && ctx.screen_rect().width() < 880.0);
-                if compact_top {
-                    let very_narrow = ctx.screen_rect().width() < 470.0;
+                if two_rows {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            brand(ui, self.logo_tex.as_ref());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if toggle_pill(ui, self.overlay_on).clicked() {
+                                        toggle_clicked = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(2.0);
+                        for (row_index, row) in action_row_groups.iter().enumerate() {
+                            if row.is_empty() {
+                                continue;
+                            }
+                            if row_index > 0 {
+                                ui.add_space(6.0);
+                            }
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for &index in row {
+                                    let (kind, label) = actions[index];
+                                    if top_action(ui, label).clicked() {
+                                        match kind {
+                                            TopAction::Insert => import_clicked = true,
+                                            TopAction::Save => save_clicked = true,
+                                            TopAction::Reset => reset_clicked = true,
+                                            TopAction::Copy => copy_clicked = true,
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    });
+                } else if compact_top {
                     ui.horizontal_centered(|ui| {
                         brand(ui, self.logo_tex.as_ref());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2883,22 +3157,22 @@ impl SettingsApp {
                             if show_insert {
                                 ui.add_space(6.0);
                             }
-                            if show_copy && !very_narrow && top_action(ui, t("Copy")).clicked() {
+                            if show_copy && top_action(ui, t("Copy")).clicked() {
                                 copy_clicked = true;
                             }
-                            if show_copy && !very_narrow {
+                            if show_copy {
                                 ui.add_space(6.0);
                             }
-                            if show_reset && !very_narrow && top_action(ui, t("Reset")).clicked() {
+                            if show_reset && top_action(ui, t("Reset")).clicked() {
                                 reset_clicked = true;
                             }
-                            if show_reset && !very_narrow {
+                            if show_reset {
                                 ui.add_space(6.0);
                             }
-                            if show_save && !very_narrow && top_action(ui, t("Save to Library")).clicked() {
+                            if show_save && top_action(ui, t("Save to Library")).clicked() {
                                 save_clicked = true;
                             }
-                            if show_save && !very_narrow {
+                            if show_save {
                                 ui.add_space(6.0);
                             }
                             if toggle_pill(ui, self.overlay_on).clicked() {
@@ -3012,31 +3286,51 @@ impl SettingsApp {
 
     fn library_view(&mut self, ui: &mut egui::Ui) {
         let dark = theme::theme().is_dark();
-        ui.horizontal(|ui| {
+        let heading = t("My Library");
+        let count = tf(
+            "{} saved",
+            &[&self.library.saved_crosshairs.len().to_string()],
+        );
+        let heading_width = measure_text(ui.ctx(), heading, 28.0) + 8.0;
+        let badge_width = measure_text(ui.ctx(), &count, 11.5) + 24.0 + 8.0;
+        let badge = |ui: &mut egui::Ui| {
+            egui::Frame::none()
+                .fill(pal().accent_dim)
+                .rounding(egui::Rounding::same(11.0))
+                .inner_margin(egui::Margin::symmetric(12.0, 4.0))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(&count)
+                            .small()
+                            .strong()
+                            .color(pal().accent),
+                    );
+                });
+        };
+        if heading_width + badge_width + 12.0 > ui.available_width() {
+            // On narrow windows the counter goes below the heading instead of
+            // overlapping it.
             ui.label(
-                egui::RichText::new(t("My Library"))
+                egui::RichText::new(heading)
                     .strong()
                     .size(28.0)
                     .color(pal().text),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::Frame::none()
-                    .fill(pal().accent_dim)
-                    .rounding(egui::Rounding::same(11.0))
-                    .inner_margin(egui::Margin::symmetric(12.0, 4.0))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(tf(
-                                "{} saved",
-                                &[&self.library.saved_crosshairs.len().to_string()],
-                            ))
-                            .small()
-                            .strong()
-                            .color(pal().accent),
-                        );
-                    });
+            ui.add_space(4.0);
+            badge(ui);
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(heading)
+                        .strong()
+                        .size(28.0)
+                        .color(pal().text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    badge(ui);
+                });
             });
-        });
+        }
         ui.add_space(2.0);
         ui.add(
             egui::Label::new(
@@ -3366,36 +3660,66 @@ impl SettingsApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
-                ui.horizontal(|ui| {
+                let title = t("Crosshair");
+                let chips = [
+                    (DesignerMode::Advanced, t("Extended")),
+                    (DesignerMode::Simple, t("Simple")),
+                ];
+                let chips_width: f32 = chips
+                    .iter()
+                    .map(|(_, label)| measure_text(ui.ctx(), label, 11.5) + 28.0 + 6.0)
+                    .sum::<f32>()
+                    + 12.0;
+                let title_width = measure_text(ui.ctx(), title, 16.0) + 8.0;
+                // Keep the mode switch visible even on narrow cards.
+                if title_width + chips_width + 12.0 <= ui.available_width() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(title)
+                                .strong()
+                                .size(16.0)
+                                .color(pal().text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            for (mode, label) in chips {
+                                let selected = self.designer_mode == mode;
+                                if chip_button(ui, label, selected).clicked() && !selected {
+                                    self.designer_mode = mode;
+                                }
+                            }
+                        });
+                    });
+                } else {
                     ui.label(
-                        egui::RichText::new(t("Crosshair"))
+                        egui::RichText::new(title)
                             .strong()
                             .size(16.0)
                             .color(pal().text),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for (mode, label) in [
-                            (DesignerMode::Advanced, t("Extended")),
-                            (DesignerMode::Simple, t("Simple")),
-                        ] {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (mode, label) in chips {
                             let selected = self.designer_mode == mode;
                             if chip_button(ui, label, selected).clicked() && !selected {
                                 self.designer_mode = mode;
                             }
                         }
                     });
-                });
-                ui.label(
-                    egui::RichText::new(match self.designer_mode {
-                        DesignerMode::Simple => {
-                            t("Simple mode: shape, size and color in a few clicks")
-                        }
-                        DesignerMode::Advanced => {
-                            t("Advanced mode: all layers, rays, offset, rotation and drawing")
-                        }
-                    })
-                    .small()
-                    .color(pal().muted),
+                }
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(match self.designer_mode {
+                            DesignerMode::Simple => {
+                                t("Simple mode: shape, size and color in a few clicks")
+                            }
+                            DesignerMode::Advanced => {
+                                t("Advanced mode: all layers, rays, offset, rotation and drawing")
+                            }
+                        })
+                        .small()
+                        .color(pal().muted),
+                    )
+                    .wrap(),
                 );
                 ui.add_space(8.0);
 
@@ -3550,7 +3874,7 @@ impl SettingsApp {
         }
         if let Some(cross) = &mut self.crosshair.cross {
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.label(egui::RichText::new(t("Shape")).small().color(pal().muted));
                 let mut shape = cross.shape;
@@ -3987,6 +4311,7 @@ impl SettingsApp {
         let mut capture_clicked: Option<HotkeyField> = None;
         let mut hotkeys_changed = false;
         let mut check_updates = false;
+        let mut download_update: Option<update::UpdateInfo> = None;
         let mut open_release: Option<String> = None;
 
         settings_card(ui, t("Game mode"), |ui| {
@@ -4035,28 +4360,37 @@ impl SettingsApp {
         settings_card(ui, t("Scaling & resolution"), |ui| {
             match overlay::primary_screen_info() {
                 Some(info) => {
-                    ui.label(
-                        egui::RichText::new(tf(
-                            "Main monitor: {} × {}",
-                            &[&info.width.to_string(), &info.height.to_string()],
-                        ))
-                        .strong()
-                        .color(pal().text),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(tf(
+                                "Main monitor: {} × {}",
+                                &[&info.width.to_string(), &info.height.to_string()],
+                            ))
+                            .strong()
+                            .color(pal().text),
+                        )
+                        .wrap(),
                     );
-                    ui.label(
-                        egui::RichText::new(tf(
-                            "1 unit = {} px on this screen · 1 px at 1080p",
-                            &[&format!("{:.2}", info.unit_scale)],
-                        ))
-                        .small()
-                        .color(pal().muted),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(tf(
+                                "1 unit = {} px on this screen · 1 px at 1080p",
+                                &[&format!("{:.2}", info.unit_scale)],
+                            ))
+                            .small()
+                            .color(pal().muted),
+                        )
+                        .wrap(),
                     );
                 }
                 None => {
-                    ui.label(
-                        egui::RichText::new(t("Could not read monitor information"))
-                            .small()
-                            .color(pal().danger),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(t("Could not read monitor information"))
+                                .small()
+                                .color(pal().danger),
+                        )
+                        .wrap(),
                     );
                 }
             }
@@ -4132,24 +4466,49 @@ impl SettingsApp {
                 ),
             ];
             for (field, label, key, tooltip) in rows {
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [190.0, 18.0],
-                        egui::Label::new(egui::RichText::new(label).color(pal().text)),
-                    );
-                    let capturing = self.hotkey_capture == Some(field);
-                    let text = if capturing {
-                        t("Press a key…")
-                    } else {
-                        key.as_str()
-                    };
-                    if chip_button(ui, text, capturing)
-                        .on_hover_text(tooltip)
-                        .clicked()
-                    {
-                        capture_clicked = Some(field);
-                    }
-                });
+                let capturing = self.hotkey_capture == Some(field);
+                let text = if capturing {
+                    t("Press a key…")
+                } else {
+                    key.as_str()
+                };
+                let body_size = ui
+                    .style()
+                    .text_styles
+                    .get(&egui::TextStyle::Body)
+                    .map(|font| font.size)
+                    .unwrap_or(13.0);
+                let label_width = measure_text(ui.ctx(), label, body_size) + 4.0;
+                let chip_width = measure_text(ui.ctx(), text, 11.5) + 36.0;
+                let column_width =
+                    190.0_f32.min((ui.available_width() - chip_width - 8.0).max(0.0));
+                let same_row = column_width >= 70.0 && label_width <= column_width;
+                let mut chip_clicked = false;
+                if same_row {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [column_width, 18.0],
+                            egui::Label::new(egui::RichText::new(label).color(pal().text)),
+                        );
+                        chip_clicked = chip_button(ui, text, capturing)
+                            .on_hover_text(tooltip)
+                            .clicked();
+                    });
+                } else {
+                    // Narrow cards: label above its button instead of clipping it.
+                    ui.vertical(|ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(label).color(pal().text)).wrap(),
+                        );
+                        ui.add_space(2.0);
+                        chip_clicked = chip_button(ui, text, capturing)
+                            .on_hover_text(tooltip)
+                            .clicked();
+                    });
+                }
+                if chip_clicked {
+                    capture_clicked = Some(field);
+                }
                 ui.add_space(2.0);
             }
 
@@ -4190,17 +4549,23 @@ impl SettingsApp {
             ui.add_space(2.0);
             match &self.update_state {
                 UpdateState::Idle => {
-                    ui.label(
-                        egui::RichText::new(t("Auto-update check is disabled."))
-                            .small()
-                            .color(pal().muted),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(t("Auto-update check is disabled."))
+                                .small()
+                                .color(pal().muted),
+                        )
+                        .wrap(),
                     );
                 }
                 UpdateState::Checking => {
-                    ui.label(
-                        egui::RichText::new(t("Checking for updates…"))
-                            .small()
-                            .color(pal().muted),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(t("Checking for updates…"))
+                                .small()
+                                .color(pal().muted),
+                        )
+                        .wrap(),
                     );
                 }
                 UpdateState::UpToDate => {
@@ -4217,11 +4582,74 @@ impl SettingsApp {
                     );
                 }
                 UpdateState::Available(info) => {
+                    let message = if info.has_download() {
+                        tf(
+                            "Update available: v{} — download and install it right here.",
+                            &[&info.version],
+                        )
+                    } else {
+                        tf(
+                            "Update available: v{} — open the release page.",
+                            &[&info.version],
+                        )
+                    };
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(message).small().color(pal().accent))
+                            .wrap(),
+                    );
+                }
+                UpdateState::Downloading {
+                    info,
+                    received,
+                    total,
+                } => {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(tf(
-                                "Update available: v{} — open the release page.",
+                                "Downloading update v{}…",
                                 &[&info.version],
+                            ))
+                            .small()
+                            .color(pal().accent),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    let fraction = total
+                        .filter(|total| *total > 0)
+                        .map(|total| (*received as f32 / total as f32).clamp(0.0, 1.0))
+                        .unwrap_or(0.0);
+                    let bar_width = ui.available_width().clamp(120.0, 360.0);
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .desired_width(bar_width)
+                            .show_percentage(),
+                    );
+                    ui.add_space(2.0);
+                    let detail = match total.filter(|total| *total > 0) {
+                        Some(total) => tf(
+                            "{} of {} MB",
+                            &[
+                                &format!("{:.1}", *received as f64 / (1024.0 * 1024.0)),
+                                &format!("{:.1}", total as f64 / (1024.0 * 1024.0)),
+                            ],
+                        ),
+                        None => tf(
+                            "{} MB received",
+                            &[&format!("{:.1}", *received as f64 / (1024.0 * 1024.0))],
+                        ),
+                    };
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(detail).small().color(pal().muted))
+                            .wrap(),
+                    );
+                }
+                UpdateState::Installing { version } => {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(tf(
+                                "Installing update v{}… OverHUD will restart automatically.",
+                                &[version],
                             ))
                             .small()
                             .color(pal().accent),
@@ -4239,23 +4667,70 @@ impl SettingsApp {
                         .wrap(),
                     );
                 }
+                UpdateState::DownloadFailed(error) => {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(tf("Update download failed: {}", &[error]))
+                                .small()
+                                .color(pal().danger),
+                        )
+                        .wrap(),
+                    );
+                }
             }
             ui.add_space(8.0);
 
-            let checking = matches!(self.update_state, UpdateState::Checking);
+            let busy = matches!(
+                self.update_state,
+                UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing { .. }
+            );
             ui.horizontal_wrapped(|ui| {
-                let label = if checking {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                let label = if matches!(self.update_state, UpdateState::Checking) {
                     t("Checking for updates…")
                 } else {
                     t("Check for updates")
                 };
-                if accent_button(ui, label, 170.0).clicked() && !checking {
+                if accent_button(ui, label, 170.0).clicked() && !busy {
                     check_updates = true;
                 }
-                if let UpdateState::Available(info) = &self.update_state {
-                    if ghost_button(ui, t("Open release page"), 170.0).clicked() {
-                        open_release = Some(info.url.clone());
+                match &self.update_state {
+                    UpdateState::Available(info) => {
+                        if info.has_download() {
+                            if accent_button(
+                                ui,
+                                &tf("Download v{}", &[&info.version]),
+                                160.0,
+                            )
+                            .on_hover_text(t(
+                                "Downloads the setup installer and installs the update automatically",
+                            ))
+                            .clicked()
+                                && !busy
+                            {
+                                download_update = Some(info.clone());
+                            }
+                        }
+                        if ghost_button(ui, t("Open release page"), 170.0).clicked() {
+                            open_release = Some(info.url.clone());
+                        }
                     }
+                    UpdateState::DownloadFailed(_) | UpdateState::Failed(_) => {
+                        if let Some(info) = self.last_update_info.as_ref() {
+                            if info.has_download()
+                                && accent_button(
+                                    ui,
+                                    &tf("Download v{}", &[&info.version]),
+                                    160.0,
+                                )
+                                .clicked()
+                                && !busy
+                            {
+                                download_update = Some(info.clone());
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             });
 
@@ -4327,6 +4802,9 @@ impl SettingsApp {
         }
         if check_updates {
             self.start_update_check(ui.ctx());
+        }
+        if let Some(info) = download_update {
+            self.start_update_download(ui.ctx(), info);
         }
         if let Some(url) = open_release {
             if let Err(error) = update::open_url(&url) {
@@ -4744,6 +5222,7 @@ impl eframe::App for SettingsApp {
         // Take the update check result and changes from the overlay
         // (hotkeys: preset cycling, nudging).
         self.poll_update(ctx);
+        self.poll_update_download(ctx);
         self.poll_overlay_changes(ctx);
         self.handle_hotkey_capture(ctx);
 
@@ -4954,13 +5433,22 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, tooltip: &str, icon: Icon) -> e
     }
     let icon_rect = egui::Rect::from_center_size(icon_center, egui::vec2(18.0, 18.0));
     draw_icon(painter, icon, icon_rect, color);
-    painter.text(
-        egui::pos2(rect.center().x, rect.bottom() - 12.5),
-        egui::Align2::CENTER_CENTER,
+    let font = egui::FontId::proportional(8.4);
+    let mut job = egui::text::LayoutJob::simple(
         tooltip.to_uppercase(),
-        egui::FontId::proportional(8.4),
+        font,
         color,
+        (rect.width() - 4.0).max(24.0),
     );
+    job.halign = egui::Align::Center;
+    let galley = painter.layout_job(job);
+    // With `halign = Center` the galley is laid out around its origin, so it is
+    // enough to move the origin to the horizontal center of the button.
+    let label_pos = egui::pos2(
+        rect.center().x,
+        rect.bottom() - 5.0 - galley.size().y,
+    );
+    painter.galley(label_pos, galley, color);
 
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -5194,7 +5682,11 @@ fn soft_button(
         widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, palette.stroke);
         widgets.noninteractive.rounding = rounding;
 
-        ui.add(egui::Button::new(text).min_size(min_size))
+        ui.add(
+            egui::Button::new(text)
+                .min_size(min_size)
+                .wrap_mode(egui::TextWrapMode::Extend),
+        )
     })
     .inner
     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -5432,16 +5924,35 @@ fn ray_row(
     precision: SliderPrecision,
 ) {
     ui.add_space(6.0);
+    let label_column = 88.0_f32;
+    let stacked = ui.available_width() < label_column + 8.0 + 108.0 + 110.0;
+    let value_room = if precision.decimals >= 4 { 132.0 } else { 108.0 };
+    if stacked {
+        // Narrow cards: put the checkbox above the slider so it gets full width.
+        ui.checkbox(enabled, egui::RichText::new(label).color(pal().text));
+        ui.add_space(2.0);
+        ui.spacing_mut().slider_width = (ui.available_width() - value_room).clamp(56.0, 620.0);
+        ui.add_enabled(
+            *enabled,
+            egui::Slider::new(length, 0.0..=300.0)
+                .suffix(t(" u"))
+                .step_by(precision.step)
+                .max_decimals(precision.decimals)
+                .custom_formatter(move |value, _range| {
+                    format_slider_number(value, precision.decimals)
+                }),
+        );
+        return;
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.allocate_ui_with_layout(
-            egui::vec2(88.0, 24.0),
+            egui::vec2(label_column, 24.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.checkbox(enabled, egui::RichText::new(label).color(pal().text));
             },
         );
-        let value_room = if precision.decimals >= 4 { 132.0 } else { 108.0 };
         ui.spacing_mut().slider_width = (ui.available_width() - value_room).clamp(70.0, 620.0);
         ui.add_enabled(
             *enabled,
@@ -5701,27 +6212,72 @@ fn library_card(
 
                 ui.add_space(13.0);
                 let button_gap = 7.0;
-                let button_width = ((ui.available_width() - button_gap * 3.0) / 4.0).max(40.0);
+                let button_size = 11.0;
+                let button_labels = [t("Use"), t("Edit"), t("Export"), t("Delete")];
+                let needed_width: f32 = button_labels
+                    .iter()
+                    .map(|label| measure_text(ui.ctx(), label, button_size) + 28.0)
+                    .sum::<f32>()
+                    + button_gap * 3.0;
+                let inner_width = ui.available_width();
+                let two_by_two = needed_width > inner_width;
+                let columns = if two_by_two { 2.0 } else { 4.0 };
+                let button_width =
+                    ((inner_width - button_gap * (columns - 1.0)) / columns).max(40.0);
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.spacing_mut().button_padding = egui::vec2(4.0, 7.0);
-                    ui.horizontal(|ui| {
-                        if accent_button_sized(ui, t("Use"), button_width, 11.0).clicked() {
-                            action.use_preset = true;
-                        }
+                    if two_by_two {
+                        ui.horizontal(|ui| {
+                            if accent_button_sized(ui, t("Use"), button_width, button_size).clicked()
+                            {
+                                action.use_preset = true;
+                            }
+                            ui.add_space(button_gap);
+                            if ghost_button_sized(ui, t("Edit"), button_width, button_size).clicked()
+                            {
+                                action.edit = true;
+                            }
+                        });
                         ui.add_space(button_gap);
-                        if ghost_button_sized(ui, t("Edit"), button_width, 11.0).clicked() {
-                            action.edit = true;
-                        }
-                        ui.add_space(button_gap);
-                        if ghost_button_sized(ui, t("Export"), button_width, 11.0).clicked() {
-                            action.export = true;
-                        }
-                        ui.add_space(button_gap);
-                        if delete_button_sized(ui, t("Delete"), button_width, 11.0).clicked() {
-                            action.delete = true;
-                        }
-                    });
+                        ui.horizontal(|ui| {
+                            if ghost_button_sized(ui, t("Export"), button_width, button_size)
+                                .clicked()
+                            {
+                                action.export = true;
+                            }
+                            ui.add_space(button_gap);
+                            if delete_button_sized(ui, t("Delete"), button_width, button_size)
+                                .clicked()
+                            {
+                                action.delete = true;
+                            }
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            if accent_button_sized(ui, t("Use"), button_width, button_size).clicked()
+                            {
+                                action.use_preset = true;
+                            }
+                            ui.add_space(button_gap);
+                            if ghost_button_sized(ui, t("Edit"), button_width, button_size).clicked()
+                            {
+                                action.edit = true;
+                            }
+                            ui.add_space(button_gap);
+                            if ghost_button_sized(ui, t("Export"), button_width, button_size)
+                                .clicked()
+                            {
+                                action.export = true;
+                            }
+                            ui.add_space(button_gap);
+                            if delete_button_sized(ui, t("Delete"), button_width, button_size)
+                                .clicked()
+                            {
+                                action.delete = true;
+                            }
+                        });
+                    }
                 });
             });
         })

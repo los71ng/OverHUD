@@ -8,7 +8,8 @@
 # 2) copies the exe to installer\payload\overhud.exe
 # 3) compiles installer\Setup.cs with the C# compiler from .NET Framework 4.x
 #    (csc.exe ships with Windows 10/11) and embeds the exe as a resource
-# 4) result: dist\OverHUD-Setup-1.1.1.exe
+# 4) result: dist\OverHUD-Setup-1.1.2.exe (the setup is the only deliverable;
+#    no portable exe is produced)
 #
 # Run from the project folder:  powershell -ExecutionPolicy Bypass -File .\build-setup.ps1
 
@@ -41,7 +42,7 @@ if (-not (Test-Path $csc)) {
 
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$setup = Join-Path $dist 'OverHUD-Setup-1.1.1.exe'
+$setup = Join-Path $dist 'OverHUD-Setup-1.1.2.exe'
 
 Write-Host '==> Compiling the installer'
 $cscArgs = @(
@@ -59,8 +60,10 @@ if (Test-Path $icon) { $cscArgs += "/win32icon:$icon" }
 & $csc @cscArgs (Join-Path $root 'installer\Setup.cs')
 if ($LASTEXITCODE -ne 0) { throw "csc failed ($LASTEXITCODE)" }
 
-# Also refresh the exe in the project root (it can run without installation).
-Copy-Item $exe (Join-Path $root 'OverHUD.exe') -Force
+# Only the setup installer is produced; remove an old standalone portable copy
+# from the project root if one is left over.
+$portable = Join-Path $root 'OverHUD.exe'
+if (Test-Path $portable) { Remove-Item $portable -Force }
 
 $setupSize = [math]::Round((Get-Item $setup).Length / 1MB, 2)
 $exeSize = [math]::Round((Get-Item $exe).Length / 1MB, 2)
