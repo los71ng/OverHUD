@@ -95,13 +95,13 @@ fn stable_upper_width(ctx: &egui::Context, en: &str, size: f32) -> f32 {
         .max(measure_text(ctx, &i18n::ru(en).to_uppercase(), size))
 }
 
-/// Small muted caption used before controls in a horizontal row. It occupies
-/// the width of the wider of the English and Russian captions, so the
-/// controls after it stay in the same place when the language changes.
-fn stable_row_label(ui: &mut egui::Ui, key: &'static str, size: f32) {
-    let width = stable_text_width(ui.ctx(), key, size).ceil() + 1.0;
+/// Small muted caption in front of a control on the same row (for example,
+/// "Shape" before the Cross / T-Cross chips). Its width is the same in both
+/// languages so the control does not move when the language changes.
+fn inline_caption(ui: &mut egui::Ui, key: &'static str, size: f32) {
+    let width = stable_text_width(ui.ctx(), key, size).ceil();
     ui.allocate_ui_with_layout(
-        egui::vec2(width, size + 7.0),
+        egui::vec2(width, size + 8.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             // `allocate_ui_with_layout` shrinks to the content actually used;
@@ -113,6 +113,13 @@ fn stable_row_label(ui: &mut egui::Ui, key: &'static str, size: f32) {
             );
         },
     );
+}
+
+/// Small muted field caption placed above its control. Every caption starts
+/// on the content left line, and the control right below it does too.
+fn field_caption(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).small().color(pal().muted));
+    ui.add_space(5.0);
 }
 
 /// Loads the saved crosshair presets for the initial overlay state so the
@@ -128,7 +135,7 @@ pub(crate) fn load_library_presets() -> Vec<Crosshair> {
     }
 }
 
-/// Approximate width of the brand block in the top bar.
+/// Approximate width of the brand block in the top bar (logo, name, tagline).
 fn brand_width(ctx: &egui::Context) -> f32 {
     let width = ctx.screen_rect().width();
     if width < 430.0 {
@@ -137,8 +144,12 @@ fn brand_width(ctx: &egui::Context) -> f32 {
     let compact = width < 620.0;
     let size = if compact { 34.0 } else { 40.0 };
     let name = measure_text(ctx, "OVERHUD", if compact { 13.5 } else { 15.5 });
-    let sub = measure_text(ctx, "CROSSHAIR STUDIO", if compact { 7.8 } else { 8.3 });
-    size + 11.0 + name.max(sub) + 6.0
+    let sub = if width >= 480.0 {
+        8.0 + measure_text(ctx, "CROSSHAIR STUDIO", if compact { 7.8 } else { 8.3 })
+    } else {
+        0.0
+    };
+    size + 11.0 + name + sub
 }
 
 /// Left rail width: narrower on narrow windows.
@@ -1331,29 +1342,28 @@ fn paint_card_highlight(painter: &egui::Painter, rect: egui::Rect, rounding: f32
     );
 }
 
-/// Card header with an accent strip on the left.
+/// Card header: a short accent bar in the card's left padding (centred on the
+/// title line) so the title text starts exactly on the content left line,
+/// level with the card's captions, controls and hints.
 fn card_title(ui: &mut egui::Ui, title: &str) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (bar, _) = ui.allocate_exact_size(egui::vec2(4.0, 16.0), egui::Sense::hover());
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (marker, _) = ui.allocate_exact_size(egui::vec2(0.0, 21.0), egui::Sense::hover());
+        let bar = egui::Rect::from_center_size(
+            egui::pos2(marker.left() - 10.0, marker.center().y),
+            egui::vec2(3.5, 14.0),
+        );
         ui.painter()
-            .rect_filled(bar, egui::Rounding::same(2.0), pal().accent);
+            .rect_filled(bar, egui::Rounding::same(1.75), pal().accent);
         // Wrap long titles on narrow cards instead of clipping them.
-        let width = ui.available_width().max(40.0);
-        ui.allocate_ui_with_layout(
-            egui::vec2(width, 0.0),
-            egui::Layout::top_down(egui::Align::LEFT),
-            |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(title)
-                            .strong()
-                            .size(16.0)
-                            .color(pal().text),
-                    )
-                    .wrap(),
-                );
-            },
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(title)
+                    .strong()
+                    .size(16.0)
+                    .color(pal().text),
+            )
+            .wrap(),
         );
     });
 }
@@ -3511,12 +3521,36 @@ impl SettingsApp {
             .collect();
         let actions_width: f32 = action_widths.iter().sum::<f32>()
             + 6.0 * actions.len().saturating_sub(1) as f32;
-        // The top bar lives to the right of the navigation rail.
-        let header_available = (ctx.screen_rect().width() - rail_width(ctx) - 44.0).max(0.0);
-        let compact_top = narrow || (designer && ctx.screen_rect().width() < 880.0);
-        let two_rows = compact_top
-            && !actions.is_empty()
-            && brand_width(ctx) + 72.0 + actions_width + 30.0 > header_available;
+
+        // The top bar lives to the right of the navigation rail and uses the
+        // same horizontal padding as the page content, so the brand and the
+        // action buttons line up with the headings and cards below.
+        let pad_x = content_padding(ctx);
+        let screen_w = ctx.screen_rect().width();
+        let inner_w = (screen_w - rail_width(ctx) - 2.0 * pad_x).max(0.0);
+        let brand_w = brand_width(ctx);
+        let pill_w = 72.0; // toggle_pill
+        let capsule_w = 156.0;
+        // Three layouts, chosen by measuring everything up front so nothing
+        // can ever overlap:
+        //  * wide: brand left, actions right, labeled overlay pill centered;
+        //  * compact: brand left, plain overlay pill and actions on the right;
+        //  * two rows: brand + pill on the first row, actions on rows below.
+        let side_room = inner_w * 0.5 - capsule_w * 0.5;
+        let wide_ok = !narrow
+            && brand_w + 12.0 <= side_room
+            && (actions.is_empty() || actions_width + 12.0 <= side_room);
+        let compact_ok = !wide_ok
+            && brand_w
+                + 10.0
+                + pill_w
+                + if actions.is_empty() {
+                    0.0
+                } else {
+                    12.0 + actions_width
+                }
+                <= inner_w;
+        let two_rows = !wide_ok && !compact_ok;
         // Group the actions into the minimum number of rows that fit the header.
         let mut action_row_groups: Vec<Vec<usize>> = if two_rows {
             vec![Vec::new()]
@@ -3530,7 +3564,7 @@ impl SettingsApp {
                     .last()
                     .map(|row| row.is_empty())
                     .unwrap_or(true);
-                if !last_is_empty && row_width + 6.0 + *width > header_available {
+                if !last_is_empty && row_width + 6.0 + *width > inner_w {
                     action_row_groups.push(vec![index]);
                     row_width = *width;
                 } else {
@@ -3553,8 +3587,17 @@ impl SettingsApp {
             action_widths.get(index).copied().unwrap_or(0.0)
         };
         let action_rows = action_row_groups.len();
+        let brand_h = if screen_w < 430.0 {
+            36.0
+        } else if screen_w < 620.0 {
+            34.0
+        } else {
+            40.0
+        };
         let bar_height = if two_rows {
-            TOP_HEIGHT + 38.0 + (action_rows as f32 - 1.0) * 38.0
+            // 10 px top margin + brand row + 2 px gap + 32 px action rows
+            // (+6 px between rows) + 10 px bottom margin.
+            brand_h + 20.0 + 2.0 + 32.0 + 38.0 * (action_rows as f32 - 1.0) + 2.0
         } else {
             TOP_HEIGHT
         };
@@ -3565,7 +3608,7 @@ impl SettingsApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal().top_bg)
-                    .inner_margin(egui::Margin::symmetric(18.0, 10.0)),
+                    .inner_margin(egui::Margin::symmetric(pad_x, 10.0)),
             )
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
@@ -3609,7 +3652,7 @@ impl SettingsApp {
                             });
                         }
                     });
-                } else if compact_top {
+                } else if compact_ok {
                     ui.horizontal_centered(|ui| {
                         brand(ui, self.logo_tex.as_ref());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3710,7 +3753,7 @@ impl SettingsApp {
                     });
 
                     // Center: overlay toggle in a pill exactly at the center of the header.
-                    let capsule = egui::Rect::from_center_size(rect.center(), egui::vec2(156.0, 38.0));
+                    let capsule = egui::Rect::from_center_size(rect.center(), egui::vec2(capsule_w, 38.0));
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .max_rect(capsule)
@@ -4191,9 +4234,10 @@ impl SettingsApp {
                             .size(16.0)
                             .color(pal().text),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        for (mode, key) in chips {
+                        // Same order as in the wide layout: Simple, then Extended.
+                        for (mode, key) in chips.into_iter().rev() {
                             let selected = self.designer_mode == mode;
                             if chip_button_key(ui, key, selected).clicked() && !selected {
                                 self.designer_mode = mode;
@@ -4236,9 +4280,16 @@ impl SettingsApp {
         let mut toggle_clicked = false;
         ui.add_space(16.0);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
-            ui.painter().circle_filled(dot.center(), 2.6, pal().accent);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // The bullet lives in the card padding so the heading text starts
+            // on the same left line as every caption and control below it.
+            let (marker, _) =
+                ui.allocate_exact_size(egui::vec2(0.0, 15.0), egui::Sense::hover());
+            ui.painter().circle_filled(
+                egui::pos2(marker.left() - 10.0, marker.center().y),
+                2.6,
+                pal().accent,
+            );
             ui.label(
                 egui::RichText::new(t("Animation").to_uppercase())
                     .size(9.5)
@@ -4379,7 +4430,7 @@ impl SettingsApp {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                stable_row_label(ui, "Shape", 11.0);
+                inline_caption(ui, "Shape", 11.0);
                 let mut shape = cross.shape;
                 if chip_button_key(ui, "Cross", shape == CrossShape::Cross).clicked() {
                     shape = CrossShape::Cross;
@@ -4555,9 +4606,9 @@ impl SettingsApp {
         let current = primary_color(&self.crosshair);
         let mut picked = current;
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(9.0, 8.0);
-            stable_row_label(ui, "Color", 11.0);
-            ui.add_space(2.0);
+            // Slightly tighter than the default rhythm so the palette and the
+            // custom color button stay on one line on narrow windows.
+            ui.spacing_mut().item_spacing = egui::vec2(7.0, 6.0);
             for palette in color_palette() {
                 let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
@@ -4919,47 +4970,40 @@ impl SettingsApp {
         let mut open_release: Option<String> = None;
 
         settings_card(ui, t("Game mode"), |ui| {
+            let borderless_tip = if self.config.borderless_windowed {
+                t("Borderless Windowed mode enabled")
+            } else {
+                t("Borderless Windowed mode disabled")
+            };
+            // The switch and its title share one line and are centred on each
+            // other; the explanation sits below on the content left line.
             ui.horizontal(|ui| {
-                let borderless_tip = if self.config.borderless_windowed {
-                    t("Borderless Windowed mode enabled")
-                } else {
-                    t("Borderless Windowed mode disabled")
-                };
                 if switch_pill(ui, self.config.borderless_windowed, borderless_tip).clicked() {
                     borderless_clicked = true;
                 }
-                ui.add_space(4.0);
-
-                // Text wraps to the card width so on a narrow window
-                // a long label does not overflow.
-                let width = ui.available_width().max(80.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, 0.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(t(
-                                    "Game mode: Borderless Windowed (recommended)",
-                                ))
-                                .strong()
-                                .color(pal().text),
-                            )
-                            .wrap(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    t("For the overlay to display correctly, run the game in Borderless Windowed mode. In this mode the crosshair always stays exactly in the center of the screen and the offset from Designer is not applied."),
-                                )
-                                .small()
-                                .color(pal().muted),
-                            )
-                            .wrap(),
-                        );
-                    },
+                ui.add_space(5.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(t(
+                            "Game mode: Borderless Windowed (recommended)",
+                        ))
+                        .strong()
+                        .color(pal().text),
+                    )
+                    .wrap(),
                 );
             });
+            ui.add_space(5.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        t("For the overlay to display correctly, run the game in Borderless Windowed mode. In this mode the crosshair always stays exactly in the center of the screen and the offset from Designer is not applied."),
+                    )
+                    .small()
+                    .color(pal().muted),
+                )
+                .wrap(),
+            );
         });
         if borderless_clicked {
             let enabled = !self.config.borderless_windowed;
@@ -5018,8 +5062,8 @@ impl SettingsApp {
 
         // --- Appearance: theme and language --------------------------------
         settings_card(ui, t("Theme and language"), |ui| {
+            field_caption(ui, t("Theme"));
             ui.horizontal_wrapped(|ui| {
-                stable_row_label(ui, "Theme", 11.0);
                 for option in Theme::ALL {
                     let key = if option.is_dark() { "Dark" } else { "Light" };
                     if chip_button_key(ui, key, self.config.theme == option).clicked()
@@ -5029,9 +5073,9 @@ impl SettingsApp {
                     }
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(12.0);
+            field_caption(ui, t("Language"));
             ui.horizontal_wrapped(|ui| {
-                stable_row_label(ui, "Language", 11.0);
                 for option in Language::ALL {
                     let width = stable_text_width(ui.ctx(), option.native_name(), 11.5) + 28.0;
                     if chip_button_sized(ui, option.native_name(), self.config.language == option, width)
@@ -5046,8 +5090,8 @@ impl SettingsApp {
 
         // --- Renderer ------------------------------------------------------
         settings_card(ui, t("Renderer"), |ui| {
+            field_caption(ui, t("Graphics backend"));
             ui.horizontal_wrapped(|ui| {
-                stable_row_label(ui, "Graphics backend", 11.0);
                 for option in RenderBackend::ALL {
                     let width = stable_text_width(ui.ctx(), option.label(), 11.5) + 28.0;
                     if chip_button_sized(
@@ -5063,7 +5107,7 @@ impl SettingsApp {
                     }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t(
@@ -5109,6 +5153,21 @@ impl SettingsApp {
                     "Next preset hotkey",
                 ),
             ];
+            let body_size = ui
+                .style()
+                .text_styles
+                .get(&egui::TextStyle::Body)
+                .map(|font| font.size)
+                .unwrap_or(13.5);
+            // Widths come from the widest of both languages, so the columns
+            // do not move when the interface language changes. All hotkey
+            // labels share one left-aligned column, and all key buttons start
+            // at the same x.
+            let label_column = rows
+                .iter()
+                .map(|(_, label_key, _, _)| stable_text_width(ui.ctx(), label_key, body_size))
+                .fold(0.0_f32, f32::max)
+                .ceil();
             for (field, label_key, key, tooltip_key) in rows {
                 let capturing = self.hotkey_capture == Some(field);
                 let label = t(label_key);
@@ -5118,27 +5177,24 @@ impl SettingsApp {
                 } else {
                     key.as_str()
                 };
-                let body_size = ui
-                    .style()
-                    .text_styles
-                    .get(&egui::TextStyle::Body)
-                    .map(|font| font.size)
-                    .unwrap_or(13.0);
-                // Widths come from the widest of both languages, so the columns
-                // do not move when the interface language changes.
-                let label_width = stable_text_width(ui.ctx(), label_key, body_size) + 4.0;
                 let chip_width = stable_text_width(ui.ctx(), "Press a key…", 11.5)
                     .max(measure_text(ui.ctx(), text, 11.5))
                     + 36.0;
-                let column_width =
-                    190.0_f32.min((ui.available_width() - chip_width - 8.0).max(0.0));
-                let same_row = column_width >= 70.0 && label_width <= column_width;
+                let same_row = label_column + 12.0 + chip_width <= ui.available_width();
                 let mut chip_clicked = false;
                 if same_row {
                     ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [column_width, 18.0],
-                            egui::Label::new(egui::RichText::new(label).color(pal().text)),
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(label_column, 30.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(label_column);
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(label).color(pal().text))
+                                        .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                            },
                         );
                         chip_clicked = chip_button_sized(ui, text, capturing, chip_width)
                             .on_hover_text(tooltip)
@@ -5159,7 +5215,7 @@ impl SettingsApp {
                 if chip_clicked {
                     capture_clicked = Some(field);
                 }
-                ui.add_space(2.0);
+                ui.add_space(6.0);
             }
 
             ui.add(
@@ -6244,6 +6300,12 @@ fn brand(ui: &mut egui::Ui, logo: Option<&egui::TextureHandle>) {
     }
     let compact = width < 620.0;
     let size = if compact { 34.0 } else { 40.0 };
+    // One row inside the top bar's own horizontal layout: the logo, the name
+    // and the tagline are all centred on the same line as the overlay pill and
+    // the action buttons (no nested vertical/horizontal blocks, which would
+    // shift the text block below the centre line and make the bar taller).
+    let spacing_x = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 0.0;
     let (logo_rect, _) =
         ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     paint_glow(
@@ -6255,21 +6317,27 @@ fn brand(ui: &mut egui::Ui, logo: Option<&egui::TextureHandle>) {
     );
     draw_logo(ui.painter(), logo_rect, pal().accent, logo);
     ui.add_space(11.0);
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add_space(if compact { 2.0 } else { 0.5 });
-        ui.label(
+    ui.add(
+        egui::Label::new(
             egui::RichText::new("OVERHUD")
                 .strong()
                 .size(if compact { 13.5 } else { 15.5 })
                 .color(pal().text),
+        )
+        .wrap_mode(egui::TextWrapMode::Extend),
+    );
+    if width >= 480.0 {
+        ui.add_space(8.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("CROSSHAIR STUDIO")
+                    .size(if compact { 7.8 } else { 8.3 })
+                    .color(pal().muted),
+            )
+            .wrap_mode(egui::TextWrapMode::Extend),
         );
-        ui.label(
-            egui::RichText::new("CROSSHAIR STUDIO")
-                .size(if compact { 7.8 } else { 8.3 })
-                .color(pal().muted),
-        );
-    });
+    }
+    ui.spacing_mut().item_spacing.x = spacing_x;
 }
 
 // --- Buttons --------------------------------------------------------
@@ -6478,41 +6546,144 @@ fn delete_button_sized(ui: &mut egui::Ui, label: &str, width: f32, size: f32) ->
     )
 }
 
+/// Draws a uppercase heading whose bullet is placed in the card's left padding,
+/// so the heading text starts exactly on the content left line (the same line
+/// as captions, chips, sliders and hints under it).
+fn section_heading(ui: &mut egui::Ui, title: &str, size: f32, dot_radius: f32, dot_color: egui::Color32, text_color: egui::Color32) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (marker, _) =
+            ui.allocate_exact_size(egui::vec2(0.0, size + 6.0), egui::Sense::hover());
+        ui.painter().circle_filled(
+            egui::pos2(marker.left() - 10.0, marker.center().y),
+            dot_radius,
+            dot_color,
+        );
+        ui.label(
+            egui::RichText::new(title.to_uppercase())
+                .size(size)
+                .strong()
+                .color(text_color),
+        );
+    });
+}
+
 /// Section heading inside the Designer card.
 fn section_title(ui: &mut egui::Ui, title: &str) {
     ui.add_space(16.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 7.0;
-        let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
-        ui.painter().circle_filled(dot.center(), 2.6, pal().accent);
-        ui.label(
-            egui::RichText::new(title.to_uppercase())
-                .size(9.5)
-                .strong()
-                .color(mix_color(pal().text, pal().muted, 0.30)),
-        );
-    });
-    ui.add_space(5.0);
+    section_heading(
+        ui,
+        title,
+        9.5,
+        2.6,
+        pal().accent,
+        mix_color(pal().text, pal().muted, 0.30),
+    );
+    ui.add_space(6.0);
 }
 
 /// Subheading inside a section (for example, "Vector layers").
 fn subsection_title(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(7.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (dot, _) = ui.allocate_exact_size(egui::vec2(5.0, 5.0), egui::Sense::hover());
-        ui.painter().circle_filled(dot.center(), 2.0, pal().muted_dim);
-        ui.label(
-            egui::RichText::new(title.to_uppercase())
-                .size(9.0)
-                .color(pal().muted),
-        );
-    });
-    ui.add_space(4.0);
+    ui.add_space(8.0);
+    section_heading(ui, title, 9.0, 2.0, pal().muted_dim, pal().muted);
+    ui.add_space(5.0);
 }
 
-/// "Label + slider" row with unified formatting. The slider takes
-/// the full available card width so long rows do not look clipped.
+/// Width of the value column to the right of a slider track: the text of the
+/// widest value in the range plus the button padding and a small gap. The
+/// column has the same width for every row, and the value box is right-aligned
+/// inside it, so all value boxes end on the same right line and the slider
+/// handle can never touch a box.
+fn slider_value_column(
+    ui: &egui::Ui,
+    range: &std::ops::RangeInclusive<f32>,
+    precision: SliderPrecision,
+    suffix: &str,
+) -> f32 {
+    let button_size = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Button)
+        .map(|font| font.size)
+        .unwrap_or(13.5);
+    let decimals = precision.decimals.min(8);
+    let mut candidates = vec![*range.start(), *range.end(), 0.0, 100.0];
+    if decimals > 0 {
+        // Values between -1 and 1 have a leading "0." and can be wider than
+        // the rounded range endpoints (for example "0.9999" in Extended).
+        candidates.push(0.9);
+        candidates.push(-0.9);
+    }
+    let text_width = candidates
+        .iter()
+        .filter(|value| value.is_finite())
+        .map(|value| {
+            let text = format!(
+                "{}{}",
+                format_slider_number(*value as f64, decimals),
+                suffix
+            );
+            measure_text(ui.ctx(), &text, button_size)
+        })
+        .fold(0.0_f32, f32::max);
+    let value_box = (text_width + 2.0 * ui.spacing().button_padding.x)
+        .max(ui.spacing().interact_size.x);
+    value_box + 8.0
+}
+
+/// Track + right-aligned value box. The track takes all the remaining width,
+/// the value box sits in a fixed-width column flush with the content right
+/// line. The box is a normal DragValue: drag it or click it to type a value.
+fn slider_with_value(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    precision: SliderPrecision,
+    suffix: &str,
+) -> bool {
+    let column = slider_value_column(ui, &range, precision, suffix);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let track = (ui.available_width() - column).max(56.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(track, 30.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().slider_width = track;
+                changed |= ui
+                    .add(
+                        egui::Slider::new(value, range.clone())
+                            .show_value(false)
+                            .step_by(precision.step)
+                            .max_decimals(precision.decimals),
+                    )
+                    .changed();
+            },
+        );
+        ui.allocate_ui_with_layout(
+            egui::vec2(column, 30.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(value)
+                            .range(range.clone())
+                            .speed(precision.step)
+                            .max_decimals(precision.decimals)
+                            .suffix(suffix)
+                            .custom_formatter(move |value, _decimals| {
+                                format_slider_number(value, precision.decimals)
+                            }),
+                    )
+                    .changed();
+            },
+        );
+    });
+    changed
+}
+
+/// "Caption + slider" row with unified formatting.
 fn slider_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -6523,19 +6694,8 @@ fn slider_row(
 ) -> bool {
     ui.add_space(8.0);
     ui.label(egui::RichText::new(label).small().color(pal().muted));
-    ui.add_space(3.0);
-    let value_room = if precision.decimals >= 4 { 132.0 } else { 108.0 };
-    ui.spacing_mut().slider_width = (ui.available_width() - value_room).clamp(70.0, 620.0);
-    ui.add(
-        egui::Slider::new(value, range)
-            .suffix(suffix)
-            .step_by(precision.step)
-            .max_decimals(precision.decimals)
-            .custom_formatter(move |value, _range| {
-                format_slider_number(value, precision.decimals)
-            }),
-    )
-    .changed()
+    ui.add_space(5.0);
+    slider_with_value(ui, value, range, precision, suffix)
 }
 
 /// Formats a number to `max_decimals` decimal places, trimming extra
@@ -6584,55 +6744,42 @@ fn ray_row(
     precision: SliderPrecision,
 ) {
     ui.add_space(6.0);
-    let label_column = 88.0_f32;
-    let stacked = ui.available_width() < label_column + 8.0 + 108.0 + 110.0;
-    let value_room = if precision.decimals >= 4 { 132.0 } else { 108.0 };
+    let label_column = 92.0_f32;
+    let range = 0.0..=300.0;
+    let suffix = t(" u");
+    let column = slider_value_column(ui, &range, precision, suffix);
+    let stacked = ui.available_width() < label_column + 10.0 + column + 90.0;
     if stacked {
         // Narrow cards: put the checkbox above the slider so it gets full width.
         ui.checkbox(enabled, egui::RichText::new(label).color(pal().text));
         ui.add_space(2.0);
-        ui.spacing_mut().slider_width = (ui.available_width() - value_room).clamp(56.0, 620.0);
-        ui.add_enabled(
-            *enabled,
-            egui::Slider::new(length, 0.0..=300.0)
-                .suffix(t(" u"))
-                .step_by(precision.step)
-                .max_decimals(precision.decimals)
-                .custom_formatter(move |value, _range| {
-                    format_slider_number(value, precision.decimals)
-                }),
-        );
+        ui.add_enabled_ui(*enabled, |ui| {
+            let _ = slider_with_value(ui, length, range, precision, suffix);
+        });
         return;
     }
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.x = 10.0;
         ui.allocate_ui_with_layout(
-            egui::vec2(label_column, 24.0),
+            egui::vec2(label_column, 30.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
+                ui.set_min_width(label_column);
                 ui.checkbox(enabled, egui::RichText::new(label).color(pal().text));
             },
         );
-        ui.spacing_mut().slider_width = (ui.available_width() - value_room).clamp(70.0, 620.0);
-        ui.add_enabled(
-            *enabled,
-            egui::Slider::new(length, 0.0..=300.0)
-                .suffix(t(" u"))
-                .step_by(precision.step)
-                .max_decimals(precision.decimals)
-                .custom_formatter(move |value, _range| {
-                    format_slider_number(value, precision.decimals)
-                }),
-        );
+        ui.add_enabled_ui(*enabled, |ui| {
+            let _ = slider_with_value(ui, length, range, precision, suffix);
+        });
     });
 }
 
-/// "Label + layer color picker" row (color is stored as RGBA). The label is a
-/// localization key with a width that is stable across languages.
+/// "Label + layer color picker" row (color is stored as RGBA). The caption
+/// starts on the content left line and the picker follows it directly.
 fn layer_color_row(ui: &mut egui::Ui, label_key: &'static str, color: &mut [u8; 4]) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        stable_row_label(ui, label_key, 11.0);
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.label(egui::RichText::new(t(label_key)).small().color(pal().muted));
         let mut picked = rgb_of(*color);
         if ui.color_edit_button_srgba(&mut picked).changed() {
             *color = [picked.r(), picked.g(), picked.b(), 255];
