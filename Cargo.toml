@@ -1,6 +1,6 @@
 [package]
 name = "overhud"
-version = "1.1.2"
+version = "1.1.3"
 edition = "2021"
 description = "OverHUD — customizable crosshair overlay for games (egui + WinAPI layered window + tiny-skia)"
 
@@ -22,6 +22,7 @@ windows = { version = "0.58", features = [
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
     "Win32_Networking_WinHttp",
+    "Win32_UI_Controls_Dialogs",
 ] }
 # glow (OpenGL) and wgpu (DX12/Vulkan/GL): the app tries wgpu first
 # (DX12 on Windows, including software WARP) and automatically falls back
@@ -31,6 +32,20 @@ eframe = { version = "0.29", default-features = false, features = [
     "default_fonts",
     "glow",
     "wgpu",
+] }
+# Direct wgpu dependency so both DX12 and Vulkan backends are compiled into the
+# binary even though eframe only enables the defaults (DX12 on Windows).
+wgpu = { version = "22.1", default-features = false, features = [
+    "dx12",
+    "vulkan-portability",
+] }
+# Image decoding for importing pictures as pixel-art crosshairs.
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "bmp",
+    "tiff",
 ] }
 raw-window-handle = "0.6"
 tiny-skia = "0.11"

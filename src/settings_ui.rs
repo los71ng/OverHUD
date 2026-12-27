@@ -18,7 +18,7 @@
 //! 1 px on a 1080 px tall screen and scales proportionally at other
 //! resolutions.
 
-use crate::config::{self, AppConfig};
+use crate::config::{self, AppConfig, RenderBackend};
 use crate::crosshair::{
     AnimPose, AnimRuntime, CrossCfg, CrossShape, Crosshair, DotCfg, PixelArt, RingCfg, ART_SIZE,
     BRIGHTNESS_MAX, BRIGHTNESS_MIN, DEFAULT_BRIGHTNESS,
@@ -80,6 +80,52 @@ fn measure_text(ctx: &egui::Context, text: &str, size: f32) -> f32 {
             .size()
             .x
     })
+}
+
+/// Width of a text that stays the same when the interface language switches:
+/// the wider of the English original and its Russian translation. Layouts use
+/// it so buttons and chips do not move when the language changes.
+fn stable_text_width(ctx: &egui::Context, en: &str, size: f32) -> f32 {
+    measure_text(ctx, en, size).max(measure_text(ctx, i18n::ru(en), size))
+}
+
+/// Same as [`stable_text_width`] for labels rendered in upper case.
+fn stable_upper_width(ctx: &egui::Context, en: &str, size: f32) -> f32 {
+    measure_text(ctx, &en.to_uppercase(), size)
+        .max(measure_text(ctx, &i18n::ru(en).to_uppercase(), size))
+}
+
+/// Small muted caption used before controls in a horizontal row. It occupies
+/// the width of the wider of the English and Russian captions, so the
+/// controls after it stay in the same place when the language changes.
+fn stable_row_label(ui: &mut egui::Ui, key: &'static str, size: f32) {
+    let width = stable_text_width(ui.ctx(), key, size).ceil() + 1.0;
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, size + 7.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            // `allocate_ui_with_layout` shrinks to the content actually used;
+            // `set_min_width` keeps the full stable width reserved.
+            ui.set_min_width(width);
+            ui.add(
+                egui::Label::new(egui::RichText::new(t(key)).size(size).color(pal().muted))
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
+        },
+    );
+}
+
+/// Loads the saved crosshair presets for the initial overlay state so the
+/// preset cycling hotkey works right after launch.
+pub(crate) fn load_library_presets() -> Vec<Crosshair> {
+    match LibraryState::load() {
+        Ok(library) => library
+            .saved_crosshairs
+            .iter()
+            .map(|saved| saved.crosshair.sanitized())
+            .collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// Approximate width of the brand block in the top bar.
@@ -649,15 +695,17 @@ impl SimpleKind {
         SimpleKind::Art,
     ];
 
-    fn label(self) -> &'static str {
+    /// English localization key (also used for language-stable chip widths).
+    fn key(self) -> &'static str {
         match self {
-            Self::Cross => t("Cross"),
-            Self::TCross => t("T-Cross"),
-            Self::Dot => t("Dot"),
-            Self::Ring => t("Ring"),
-            Self::Art => t("Art"),
+            Self::Cross => "Cross",
+            Self::TCross => "T-Cross",
+            Self::Dot => "Dot",
+            Self::Ring => "Ring",
+            Self::Art => "Art",
         }
     }
+
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -847,6 +895,323 @@ fn preview_zoom(crosshair: &Crosshair, width: f32, height: f32, max_zoom: f32) -
     let extent = (crosshair.extent_units_with_animation() + offset).max(0.5);
     let fit = (width.min(height) * 0.43) / extent;
     fit.clamp(0.02, max_zoom)
+}
+
+// ---------------------------------------------------------------------------
+// Image import → 32×32 pixel art
+// ---------------------------------------------------------------------------
+
+/// Decoded source image of the last import, bounded to a sane size.
+struct ArtImportSource {
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
+
+/// Opens the native Windows "Open file" dialog filtered to image files.
+#[cfg(windows)]
+fn pick_image_file(
+    owner: Option<windows::Win32::Foundation::HWND>,
+) -> anyhow::Result<Option<PathBuf>> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::UI::Controls::Dialogs::{
+        CommDlgExtendedError, GetOpenFileNameW, OPENFILENAMEW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
+        OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+    };
+
+    let filter: Vec<u16> = "Images\0*.png;*.jpg;*.jpeg;*.jpe;*.webp;*.bmp;*.tif;*.tiff\0All files\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = t("Choose an image")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let default_ext: Vec<u16> = "png\0".encode_utf16().collect();
+    let mut buffer = vec![0u16; 4096];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner.unwrap_or_default(),
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        nFilterIndex: 1,
+        lpstrFile: PWSTR(buffer.as_mut_ptr()),
+        nMaxFile: buffer.len() as u32,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        Flags: OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR
+            | OFN_EXPLORER
+            | OFN_HIDEREADONLY,
+        lpstrDefExt: PCWSTR(default_ext.as_ptr()),
+        ..Default::default()
+    };
+    let selected = unsafe { GetOpenFileNameW(&mut ofn) }.as_bool();
+    if !selected {
+        let code = unsafe { CommDlgExtendedError() }.0;
+        if code != 0 {
+            anyhow::bail!(tf("file dialog error: {}", &[&format!("0x{code:x}")]));
+        }
+        return Ok(None);
+    }
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    Ok(Some(PathBuf::from(String::from_utf16_lossy(&buffer[..len]))))
+}
+
+#[cfg(not(windows))]
+fn pick_image_file(_owner: Option<()>) -> anyhow::Result<Option<PathBuf>> {
+    Ok(None)
+}
+
+/// Reads and decodes an image file (PNG, JPEG, WebP, BMP, TIFF).
+fn load_art_source(path: &std::path::Path) -> anyhow::Result<ArtImportSource> {
+    let bytes = fs::read(path).with_context(|| {
+        tf(
+            "could not read the image file: {}",
+            &[&path.display().to_string()],
+        )
+    })?;
+    let mut decoded =
+        image::load_from_memory(&bytes).context(t("could not decode the image"))?;
+    const MAX_SIDE: u32 = 1024;
+    if decoded.width() > MAX_SIDE || decoded.height() > MAX_SIDE {
+        decoded = decoded.thumbnail(MAX_SIDE, MAX_SIDE);
+    }
+    let rgba = decoded.to_rgba8();
+    let (width, height) = (rgba.width() as usize, rgba.height() as usize);
+    Ok(ArtImportSource {
+        width,
+        height,
+        rgba: rgba.into_raw(),
+    })
+}
+
+/// Target visual size (in arbitrary units) of auto-scaled pixel art.
+const ART_AUTO_TARGET: f32 = 32.0;
+
+/// Picks a pixel size so the drawn part of the pixel art is about
+/// [`ART_AUTO_TARGET`] units wide/tall, within the editor's slider range.
+fn art_auto_scale(art: &PixelArt) -> f32 {
+    let mut min_x = ART_SIZE;
+    let mut min_y = ART_SIZE;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut any = false;
+    for y in 0..ART_SIZE {
+        for x in 0..ART_SIZE {
+            if art.get(x, y) {
+                any = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if !any {
+        return 1.0;
+    }
+    let span = (max_x - min_x + 1).max(max_y - min_y + 1) as f32;
+    let size = (ART_AUTO_TARGET / span).clamp(0.5, 8.0);
+    (size * 100.0).round() / 100.0
+}
+
+/// Converts RGBA pixels into a 32×32 single-color pixel-art mask.
+///
+/// The foreground is cropped to its bounding box, centered and fitted into the
+/// 32×32 grid preserving aspect ratio. With `remove_background` the uniform
+/// background connected to the image edges becomes transparent (flood fill),
+/// so only the artwork itself stays; fully transparent pixels are always empty.
+fn convert_image_to_art(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    remove_background: bool,
+) -> anyhow::Result<PixelArt> {
+    use std::collections::{HashMap, VecDeque};
+
+    anyhow::ensure!(
+        width > 0 && height > 0 && rgba.len() >= width * height * 4,
+        t("the image has no visible pixels")
+    );
+    let count = width * height;
+    let alpha_at = |index: usize| rgba[index * 4 + 3];
+    let mut foreground = vec![false; count];
+    for (index, fg) in foreground.iter_mut().enumerate() {
+        *fg = alpha_at(index) >= 16;
+    }
+
+    if remove_background {
+        // Average color of the opaque border pixels is treated as background.
+        let mut sum = [0u64; 3];
+        let mut samples = 0u64;
+        let mut sample = |x: usize, y: usize| {
+            let index = y * width + x;
+            if alpha_at(index) >= 128 {
+                sum[0] += rgba[index * 4] as u64;
+                sum[1] += rgba[index * 4 + 1] as u64;
+                sum[2] += rgba[index * 4 + 2] as u64;
+                samples += 1;
+            }
+        };
+        for x in 0..width {
+            sample(x, 0);
+            sample(x, height - 1);
+        }
+        for y in 1..height.saturating_sub(1) {
+            sample(0, y);
+            sample(width - 1, y);
+        }
+        if samples > 0 {
+            let bg = [
+                (sum[0] / samples) as i32,
+                (sum[1] / samples) as i32,
+                (sum[2] / samples) as i32,
+            ];
+            let similar = |index: usize| -> bool {
+                if alpha_at(index) < 16 {
+                    return true;
+                }
+                let r = rgba[index * 4] as i32;
+                let g = rgba[index * 4 + 1] as i32;
+                let b = rgba[index * 4 + 2] as i32;
+                (r - bg[0]).abs() <= 48 && (g - bg[1]).abs() <= 48 && (b - bg[2]).abs() <= 48
+            };
+            let mut visited = vec![false; count];
+            let mut queue = VecDeque::new();
+            let seed = |x: usize, y: usize, visited: &mut [bool], queue: &mut VecDeque<usize>| {
+                let index = y * width + x;
+                if !visited[index] && similar(index) {
+                    visited[index] = true;
+                    queue.push_back(index);
+                }
+            };
+            for x in 0..width {
+                seed(x, 0, &mut visited, &mut queue);
+                seed(x, height - 1, &mut visited, &mut queue);
+            }
+            for y in 0..height {
+                seed(0, y, &mut visited, &mut queue);
+                seed(width - 1, y, &mut visited, &mut queue);
+            }
+            while let Some(index) = queue.pop_front() {
+                foreground[index] = false;
+                let x = index % width;
+                let y = index / width;
+                if x > 0 {
+                    seed(x - 1, y, &mut visited, &mut queue);
+                }
+                if x + 1 < width {
+                    seed(x + 1, y, &mut visited, &mut queue);
+                }
+                if y > 0 {
+                    seed(x, y - 1, &mut visited, &mut queue);
+                }
+                if y + 1 < height {
+                    seed(x, y + 1, &mut visited, &mut queue);
+                }
+            }
+        }
+    }
+
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut any = false;
+    for y in 0..height {
+        for x in 0..width {
+            if foreground[y * width + x] {
+                any = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    anyhow::ensure!(any, t("the image has no visible pixels"));
+    let box_w = max_x - min_x + 1;
+    let box_h = max_y - min_y + 1;
+
+    // Fit into 31 cells so there is always a 1-cell free margin.
+    let fit = 31.0 / box_w.max(box_h) as f32;
+    let dest_w = ((box_w as f32 * fit).round() as usize).clamp(1, ART_SIZE);
+    let dest_h = ((box_h as f32 * fit).round() as usize).clamp(1, ART_SIZE);
+    let off_x = (ART_SIZE - dest_w) / 2;
+    let off_y = (ART_SIZE - dest_h) / 2;
+
+    let mut art = PixelArt::default();
+    const SUB: usize = 4;
+    for dy in 0..dest_h {
+        for dx in 0..dest_w {
+            let sx0 = min_x as f32 + dx as f32 / dest_w as f32 * box_w as f32;
+            let sx1 = min_x as f32 + (dx + 1) as f32 / dest_w as f32 * box_w as f32;
+            let sy0 = min_y as f32 + dy as f32 / dest_h as f32 * box_h as f32;
+            let sy1 = min_y as f32 + (dy + 1) as f32 / dest_h as f32 * box_h as f32;
+            let mut hits = 0usize;
+            for sy in 0..SUB {
+                let y = ((sy0 + (sy as f32 + 0.5) / SUB as f32 * (sy1 - sy0)) as usize)
+                    .min(height - 1);
+                for sx in 0..SUB {
+                    let x = ((sx0 + (sx as f32 + 0.5) / SUB as f32 * (sx1 - sx0)) as usize)
+                        .min(width - 1);
+                    if foreground[y * width + x] {
+                        hits += 1;
+                    }
+                }
+            }
+            // Also count a cell as filled when the exact center is foreground
+            // (keeps very thin lines that fall between supersamples).
+            let cxs = ((sx0 + sx1) * 0.5) as usize;
+            let cys = ((sy0 + sy1) * 0.5) as usize;
+            let center = foreground[cys.min(height - 1) * width + cxs.min(width - 1)];
+            let coverage = hits as f32 / (SUB * SUB) as f32;
+            if coverage >= 0.3 || (coverage > 0.0 && center) {
+                art.set(off_x + dx, off_y + dy, true);
+            }
+        }
+    }
+    anyhow::ensure!(!art.is_empty(), t("the image has no visible pixels"));
+
+    // Dominant color of the foreground pixels (16-level RGB histogram).
+    let mut buckets: HashMap<u16, (f64, f64, f64, f64)> = HashMap::new();
+    for y in 0..height {
+        for x in 0..width {
+            let index = y * width + x;
+            if !foreground[index] {
+                continue;
+            }
+            let alpha = alpha_at(index);
+            let weight = (alpha as f64 / 255.0).max(0.05);
+            let (r, g, b) = (
+                rgba[index * 4] as f64,
+                rgba[index * 4 + 1] as f64,
+                rgba[index * 4 + 2] as f64,
+            );
+            let key = (((rgba[index * 4] >> 4) as u16) << 8)
+                | (((rgba[index * 4 + 1] >> 4) as u16) << 4)
+                | ((rgba[index * 4 + 2] >> 4) as u16);
+            let entry = buckets.entry(key).or_insert((0.0, 0.0, 0.0, 0.0));
+            entry.0 += weight;
+            entry.1 += r * weight;
+            entry.2 += g * weight;
+            entry.3 += b * weight;
+        }
+    }
+    let color = buckets
+        .values()
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(weight, r, g, b)| {
+            [
+                (r / weight).round().clamp(0.0, 255.0) as u8,
+                (g / weight).round().clamp(0.0, 255.0) as u8,
+                (b / weight).round().clamp(0.0, 255.0) as u8,
+                255,
+            ]
+        })
+        .unwrap_or([255, 255, 255, 255]);
+    art.color = color;
+    art.pixel_size = 1.0;
+    Ok(art)
 }
 
 // ---------------------------------------------------------------------------
@@ -1320,8 +1685,17 @@ pub struct SettingsApp {
     art_backup: Option<PixelArt>,
     /// Cache of the large Designer preview.
     preview_slot: Option<PreviewSlot>,
-    /// Cache of library card previews by index.
-    card_previews: HashMap<usize, PreviewSlot>,
+    /// Cache of library card previews by index (`None` until first rendered).
+    card_previews: HashMap<usize, Option<PreviewSlot>>,
+    /// Textures removed from `card_previews` are kept alive until exit:
+    /// dropping a `TextureHandle` at runtime frees the GPU texture and can
+    /// crash wgpu in the middle of a frame.
+    retired_textures: Vec<egui::TextureHandle>,
+    /// Source pixels of the last imported picture (for background removal and
+    /// re-conversion), kept in memory only.
+    art_source: Option<ArtImportSource>,
+    /// Whether background removal is applied when converting `art_source`.
+    art_remove_bg: bool,
     /// Channel for background update checks.
     update_rx: Option<StdReceiver<anyhow::Result<Option<update::UpdateInfo>>>>,
     /// Channel for the background update installer download.
@@ -1654,6 +2028,11 @@ impl SettingsApp {
             }
         };
 
+        // Restore the applied library preset from config (if it still exists).
+        let active_preset = config
+            .active_preset
+            .filter(|index| *index < library.saved_crosshairs.len());
+
         // Automatic update check on startup (if enabled).
         let (update_rx, update_state) = if config.auto_update_check {
             (Some(spawn_update_check()), UpdateState::Checking)
@@ -1694,7 +2073,7 @@ impl SettingsApp {
             dark_titlebar_done: false,
             titlebar_theme: None,
             library,
-            active_preset: None,
+            active_preset,
             save_dialog_open: false,
             save_name: String::new(),
             save_focus_done: false,
@@ -1709,6 +2088,9 @@ impl SettingsApp {
             art_last_cell: None,
             preview_slot: None,
             card_previews: HashMap::new(),
+            retired_textures: Vec::new(),
+            art_source: None,
+            art_remove_bg: true,
             update_rx,
             update_download_rx: None,
             last_update_info: None,
@@ -2029,13 +2411,21 @@ impl SettingsApp {
         };
         if changed {
             self.overlay_rev = rev;
-            if crosshair != self.crosshair {
+            let crosshair_changed = crosshair != self.crosshair;
+            if crosshair_changed {
                 self.crosshair = crosshair;
                 self.art_backup = crosshair.art;
                 self.art_last_cell = None;
             }
+            let preset_changed = self.active_preset != active_preset;
             self.active_preset = active_preset;
+            let visibility_changed = self.overlay_on != crosshair.visible;
             self.overlay_on = crosshair.visible;
+            // Autosave hotkey-driven changes (preset cycling, visibility toggle,
+            // nudging) so the exact state survives a crash or exit.
+            if preset_changed || crosshair_changed || visibility_changed {
+                self.autosave_config();
+            }
             if let Some(index) = active_preset {
                 if let Some(item) = self.library.saved_crosshairs.get(index) {
                     self.notify(ctx, tf("Preset «{}» selected by hotkey", &[&item.name]));
@@ -2115,11 +2505,12 @@ impl SettingsApp {
         }
     }
 
-    /// Live toggle of overlay visibility (not persisted).
+    /// Toggles overlay visibility and persists it immediately.
     fn set_overlay_visible(&mut self, visible: bool) {
         self.overlay_on = visible;
         self.crosshair.visible = visible;
         self.push_overlay_settings();
+        self.autosave_config();
     }
 
     /// Saves the current crosshair to the active profile in `config.json`.
@@ -2140,7 +2531,18 @@ impl SettingsApp {
         self.config
             .profiles
             .insert(self.config.active_profile.clone(), stored);
+        self.config.active_preset = self
+            .active_preset
+            .filter(|index| *index < self.library.saved_crosshairs.len());
         config::save_config(&self.config)
+    }
+
+    /// Silent autosave used after edits: errors go to stderr instead of a toast
+    /// so continuous slider drags do not spam notifications.
+    fn autosave_config(&mut self) {
+        if let Err(error) = self.persist_config() {
+            eprintln!("[ui] autosave config.json: {error:#}");
+        }
     }
 
     /// Enables/disables Borderless Windowed mode, saves the flag
@@ -2155,7 +2557,11 @@ impl SettingsApp {
         match self.persist_config() {
             Ok(()) => {
                 self.push_overlay_settings();
-                self.preview_slot = None;
+                // Never drop the preview texture at runtime (wgpu crash):
+                // invalidate the cache signature so it is re-rendered in place.
+                if let Some(slot) = &mut self.preview_slot {
+                    slot.sig = 0;
+                }
                 self.notify(
                     ctx,
                     if enabled {
@@ -2182,6 +2588,7 @@ impl SettingsApp {
         self.crosshair.visible = visible;
         self.art_backup = None;
         self.art_last_cell = None;
+        self.art_source = None;
         self.active_preset = None;
         self.config.borderless_windowed = true;
         match self.persist_config() {
@@ -2206,6 +2613,7 @@ impl SettingsApp {
         self.crosshair.visible = visible;
         self.art_backup = None;
         self.art_last_cell = None;
+        self.art_source = None;
         self.after_crosshair_change(before);
         self.notify(ctx, t("Crosshair reset to defaults"));
     }
@@ -2231,6 +2639,9 @@ impl SettingsApp {
                 }
             }
             self.push_overlay_settings();
+            // Autosave every editor change (including applied preset) so work
+            // is never lost after a crash or unexpected exit.
+            self.autosave_config();
         }
     }
 
@@ -2244,6 +2655,23 @@ impl SettingsApp {
     // -----------------------------------------------------------------------
     // Library
     // -----------------------------------------------------------------------
+
+    /// Moves preview textures of deleted library cards into `retired_textures`
+    /// instead of dropping them (dropping a live GPU texture can crash wgpu).
+    fn purge_card_previews(&mut self) {
+        let len = self.library.saved_crosshairs.len();
+        let stale: Vec<usize> = self
+            .card_previews
+            .keys()
+            .copied()
+            .filter(|index| *index >= len)
+            .collect();
+        for index in stale {
+            if let Some(Some(slot)) = self.card_previews.remove(&index) {
+                self.retired_textures.push(slot.tex);
+            }
+        }
+    }
 
     /// Writes the library to disk. Shows a toast on error.
     fn persist_library(&mut self, ctx: &egui::Context) -> bool {
@@ -2269,6 +2697,7 @@ impl SettingsApp {
         self.art_last_cell = None;
         self.active_preset = Some(index);
         self.push_overlay_settings();
+        self.autosave_config();
         self.view = ViewState::Designer;
         self.notify_card(
             ctx,
@@ -2290,6 +2719,7 @@ impl SettingsApp {
         self.overlay_on = true;
         self.active_preset = Some(index);
         self.push_overlay_settings();
+        self.autosave_config();
         self.notify_card(
             ctx,
             tf("Using «{}»", &[&item.name]),
@@ -2332,6 +2762,8 @@ impl SettingsApp {
         };
         if self.persist_library(ctx) {
             self.push_overlay_settings();
+            self.autosave_config();
+            self.purge_card_previews();
             self.notify(ctx, tf("{} deleted from My Library", &[&name]));
         }
     }
@@ -2355,6 +2787,7 @@ impl SettingsApp {
         self.view = ViewState::Library;
         if self.persist_library(ctx) {
             self.push_overlay_settings();
+            self.autosave_config();
             self.notify_card(
                 ctx,
                 tf("Saved «{}»", &[&name]),
@@ -2428,6 +2861,7 @@ impl SettingsApp {
                 self.art_last_cell = None;
                 self.active_preset = None;
                 self.push_overlay_settings();
+                self.autosave_config();
                 self.close_import_dialog();
                 self.view = ViewState::Designer;
                 self.notify_card(
@@ -2965,36 +3399,52 @@ impl SettingsApp {
                         }
                         ui.add_space(5.0);
                     }
-
-                    // Pin the version to the bottom of the rail.
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                        ui.add_space(6.0);
-                        egui::Frame::none()
-                            .fill(with_alpha(pal().accent, if dark { 14 } else { 8 }))
-                            .rounding(egui::Rounding::same(9.0))
-                            .inner_margin(egui::Margin::symmetric(9.0, 3.0))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    egui::RichText::new(format!("v{}", update::CURRENT_VERSION))
-                                        .size(8.5)
-                                        .color(pal().muted),
-                                );
-                            });
-                        ui.add_space(8.0);
-                        let (line, _) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width().min(48.0), 1.0),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter()
-                            .rect_filled(line, egui::Rounding::ZERO, pal().border);
-                        ui.add_space(4.0);
-                    });
                 });
 
+                // Version badge pinned to the bottom of the rail. Drawn manually
+                // inside the panel so it can never overflow or be clipped.
+                let chip_text = format!("v{}", update::CURRENT_VERSION);
+                let chip_galley = ui.painter().layout_no_wrap(
+                    chip_text,
+                    egui::FontId::proportional(8.5),
+                    pal().muted,
+                );
+                let chip_height = 20.0_f32;
+                let chip_width = (chip_galley.size().x + 18.0).min(rect.width().max(20.0));
+                let chip_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.bottom() - 8.0 - chip_height * 0.5),
+                    egui::vec2(chip_width, chip_height),
+                );
+                ui.painter().rect_filled(
+                    chip_rect,
+                    egui::Rounding::same(9.0),
+                    with_alpha(pal().accent, if dark { 14 } else { 8 }),
+                );
+                ui.painter().galley(
+                    egui::pos2(
+                        chip_rect.center().x - chip_galley.size().x * 0.5,
+                        chip_rect.center().y - chip_galley.size().y * 0.5,
+                    ),
+                    chip_galley,
+                    pal().muted,
+                );
+                let line_w = 48.0_f32.min((rect.width() - 4.0).max(0.0));
+                let line_y = chip_rect.top() - 8.0;
                 ui.painter().line_segment(
                     [
-                        egui::pos2(rect.right(), rect.top()),
-                        egui::pos2(rect.right(), rect.bottom()),
+                        egui::pos2(rect.center().x - line_w * 0.5, line_y),
+                        egui::pos2(rect.center().x + line_w * 0.5, line_y),
+                    ],
+                    egui::Stroke::new(1.0_f32, pal().border),
+                );
+
+                // Divider on the real right edge of the rail, full height.
+                let screen = ctx.screen_rect();
+                let divider_x = rail - 0.5;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(divider_x, TITLE_BAR_HEIGHT),
+                        egui::pos2(divider_x, screen.bottom()),
                     ],
                     egui::Stroke::new(
                         1.0_f32,
@@ -3035,27 +3485,29 @@ impl SettingsApp {
             Copy,
         }
 
-        let actions: Vec<(TopAction, &str)> = if designer {
+        // Labels are stored as English localization keys so widths are computed
+        // from the widest of both languages and do not shift when switching.
+        let actions: Vec<(TopAction, &'static str)> = if designer {
             let mut actions = Vec::new();
             if show_save {
-                actions.push((TopAction::Save, t("Save to Library")));
+                actions.push((TopAction::Save, "Save to Library"));
             }
             if show_reset {
-                actions.push((TopAction::Reset, t("Reset")));
+                actions.push((TopAction::Reset, "Reset"));
             }
             if show_copy {
-                actions.push((TopAction::Copy, t("Copy")));
+                actions.push((TopAction::Copy, "Copy"));
             }
             actions
         } else if show_insert {
-            vec![(TopAction::Insert, t("Insert"))]
+            vec![(TopAction::Insert, "Insert")]
         } else {
             Vec::new()
         };
         let action_pad = ctx.style().spacing.button_padding.x * 2.0 + 8.0;
         let action_widths: Vec<f32> = actions
             .iter()
-            .map(|(_, label)| measure_text(ctx, &label.to_uppercase(), 9.0) + action_pad)
+            .map(|(_, label)| stable_upper_width(ctx, label, 9.0) + action_pad)
             .collect();
         let actions_width: f32 = action_widths.iter().sum::<f32>()
             + 6.0 * actions.len().saturating_sub(1) as f32;
@@ -3092,6 +3544,14 @@ impl SettingsApp {
                 }
             }
         }
+        let width_for = |kind: TopAction| -> f32 {
+            let index = match kind {
+                TopAction::Save | TopAction::Insert => 0,
+                TopAction::Reset => 1,
+                TopAction::Copy => 2,
+            };
+            action_widths.get(index).copied().unwrap_or(0.0)
+        };
         let action_rows = action_row_groups.len();
         let bar_height = if two_rows {
             TOP_HEIGHT + 38.0 + (action_rows as f32 - 1.0) * 38.0
@@ -3117,7 +3577,9 @@ impl SettingsApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if toggle_pill(ui, self.overlay_on).clicked() {
+                                    if toggle_pill(ui, self.overlay_on, t("Hide / show overlay"))
+                                        .clicked()
+                                    {
                                         toggle_clicked = true;
                                     }
                                 },
@@ -3135,7 +3597,7 @@ impl SettingsApp {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 for &index in row {
                                     let (kind, label) = actions[index];
-                                    if top_action(ui, label).clicked() {
+                                    if top_action(ui, t(label), action_widths[index]).clicked() {
                                         match kind {
                                             TopAction::Insert => import_clicked = true,
                                             TopAction::Save => save_clicked = true,
@@ -3151,31 +3613,50 @@ impl SettingsApp {
                     ui.horizontal_centered(|ui| {
                         brand(ui, self.logo_tex.as_ref());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if show_insert && top_action(ui, t("Insert")).clicked() {
+                            if show_insert
+                                && top_action(
+                                    ui,
+                                    t("Insert"),
+                                    width_for(TopAction::Insert),
+                                )
+                                .clicked()
+                            {
                                 import_clicked = true;
                             }
                             if show_insert {
                                 ui.add_space(6.0);
                             }
-                            if show_copy && top_action(ui, t("Copy")).clicked() {
+                            if show_copy
+                                && top_action(ui, t("Copy"), width_for(TopAction::Copy)).clicked()
+                            {
                                 copy_clicked = true;
                             }
                             if show_copy {
                                 ui.add_space(6.0);
                             }
-                            if show_reset && top_action(ui, t("Reset")).clicked() {
+                            if show_reset
+                                && top_action(ui, t("Reset"), width_for(TopAction::Reset))
+                                    .clicked()
+                            {
                                 reset_clicked = true;
                             }
                             if show_reset {
                                 ui.add_space(6.0);
                             }
-                            if show_save && top_action(ui, t("Save to Library")).clicked() {
+                            if show_save
+                                && top_action(
+                                    ui,
+                                    t("Save to Library"),
+                                    width_for(TopAction::Save),
+                                )
+                                .clicked()
+                            {
                                 save_clicked = true;
                             }
                             if show_save {
                                 ui.add_space(6.0);
                             }
-                            if toggle_pill(ui, self.overlay_on).clicked() {
+                            if toggle_pill(ui, self.overlay_on, t("Hide / show overlay")).clicked() {
                                 toggle_clicked = true;
                             }
                         });
@@ -3185,25 +3666,44 @@ impl SettingsApp {
                         brand(ui, self.logo_tex.as_ref());
                         // On the right: actions for the current tab.
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if show_insert && top_action(ui, t("Insert")).clicked() {
+                            if show_insert
+                                && top_action(
+                                    ui,
+                                    t("Insert"),
+                                    width_for(TopAction::Insert),
+                                )
+                                .clicked()
+                            {
                                 import_clicked = true;
                             }
                             if show_insert {
                                 ui.add_space(6.0);
                             }
-                            if show_copy && top_action(ui, t("Copy")).clicked() {
+                            if show_copy
+                                && top_action(ui, t("Copy"), width_for(TopAction::Copy)).clicked()
+                            {
                                 copy_clicked = true;
                             }
                             if show_copy {
                                 ui.add_space(6.0);
                             }
-                            if show_reset && top_action(ui, t("Reset")).clicked() {
+                            if show_reset
+                                && top_action(ui, t("Reset"), width_for(TopAction::Reset))
+                                    .clicked()
+                            {
                                 reset_clicked = true;
                             }
                             if show_reset {
                                 ui.add_space(6.0);
                             }
-                            if show_save && top_action(ui, t("Save to Library")).clicked() {
+                            if show_save
+                                && top_action(
+                                    ui,
+                                    t("Save to Library"),
+                                    width_for(TopAction::Save),
+                                )
+                                .clicked()
+                            {
                                 save_clicked = true;
                             }
                         });
@@ -3224,17 +3724,26 @@ impl SettingsApp {
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.x = 9.0;
                                     ui.add_space(4.0);
-                                    ui.label(
-                                        egui::RichText::new(t("Overlay").to_uppercase())
-                                            .size(9.0)
-                                            .strong()
-                                            .color(if self.overlay_on {
-                                                overlay_label
-                                            } else {
-                                                pal().muted_dim
-                                            }),
+                                    let label_width =
+                                        stable_upper_width(ui.ctx(), "Overlay", 9.0) + 2.0;
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(label_width, 18.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_min_width(label_width);
+                                            ui.label(
+                                                egui::RichText::new(t("Overlay").to_uppercase())
+                                                    .size(9.0)
+                                                    .strong()
+                                                    .color(if self.overlay_on {
+                                                        overlay_label
+                                                    } else {
+                                                        pal().muted_dim
+                                                    }),
+                                            );
+                                        },
                                     );
-                                    if toggle_pill(ui, self.overlay_on).clicked() {
+                                    if toggle_pill(ui, self.overlay_on, t("Hide / show overlay")).clicked() {
                                         toggle_clicked = true;
                                     }
                                 });
@@ -3242,10 +3751,14 @@ impl SettingsApp {
                     );
                 }
 
+                // Bottom border on the real panel edge: from the rail edge to
+                // the right screen edge, at the panel's bottom (not the inner margin).
+                let screen = ctx.screen_rect();
+                let line_y = TITLE_BAR_HEIGHT + bar_height - 0.5;
                 ui.painter().line_segment(
                     [
-                        egui::pos2(rect.left(), rect.bottom()),
-                        egui::pos2(rect.right(), rect.bottom()),
+                        egui::pos2(rail_width(ctx), line_y),
+                        egui::pos2(screen.right(), line_y),
                     ],
                     egui::Stroke::new(
                         1.0_f32,
@@ -3420,8 +3933,8 @@ impl SettingsApp {
                         ui.add_space(gap);
                     }
                     let active = self.active_preset == Some(index);
-                    let slot = self.card_previews.remove(&index);
-                    let (actions, slot) = library_card(
+                    let slot = self.card_previews.entry(index).or_insert(None);
+                    let actions = library_card(
                         ui,
                         width,
                         &items[index],
@@ -3429,9 +3942,6 @@ impl SettingsApp {
                         slot,
                         self.config.borderless_windowed,
                     );
-                    if let Some(slot) = slot {
-                        self.card_previews.insert(index, slot);
-                    }
                     if actions.use_preset {
                         use_preset = Some(index);
                     }
@@ -3603,21 +4113,6 @@ impl SettingsApp {
                 egui::FontId::proportional(9.0),
                 egui::Color32::from_rgba_unmultiplied(255, 255, 255, 120),
             );
-            let (state_label, state_color) = if !pose.is_rest() {
-                (t("Shot"), egui::Color32::from_rgb(255, 198, 132))
-            } else {
-                (
-                    t("Idle"),
-                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 110),
-                )
-            };
-            painter.text(
-                egui::pos2(preview.right() - 10.0, preview.top() + 10.0),
-                egui::Align2::RIGHT_TOP,
-                state_label,
-                egui::FontId::proportional(9.5),
-                state_color,
-            );
             painter.rect_stroke(
                 preview,
                 preview_rounding,
@@ -3662,12 +4157,12 @@ impl SettingsApp {
 
                 let title = t("Crosshair");
                 let chips = [
-                    (DesignerMode::Advanced, t("Extended")),
-                    (DesignerMode::Simple, t("Simple")),
+                    (DesignerMode::Advanced, "Extended"),
+                    (DesignerMode::Simple, "Simple"),
                 ];
                 let chips_width: f32 = chips
                     .iter()
-                    .map(|(_, label)| measure_text(ui.ctx(), label, 11.5) + 28.0 + 6.0)
+                    .map(|(_, key)| stable_text_width(ui.ctx(), key, 11.5) + 28.0 + 6.0)
                     .sum::<f32>()
                     + 12.0;
                 let title_width = measure_text(ui.ctx(), title, 16.0) + 8.0;
@@ -3681,9 +4176,9 @@ impl SettingsApp {
                                 .color(pal().text),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            for (mode, label) in chips {
+                            for (mode, key) in chips {
                                 let selected = self.designer_mode == mode;
-                                if chip_button(ui, label, selected).clicked() && !selected {
+                                if chip_button_key(ui, key, selected).clicked() && !selected {
                                     self.designer_mode = mode;
                                 }
                             }
@@ -3698,9 +4193,9 @@ impl SettingsApp {
                     );
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
-                        for (mode, label) in chips {
+                        for (mode, key) in chips {
                             let selected = self.designer_mode == mode;
-                            if chip_button(ui, label, selected).clicked() && !selected {
+                            if chip_button_key(ui, key, selected).clicked() && !selected {
                                 self.designer_mode = mode;
                             }
                         }
@@ -3735,10 +4230,38 @@ impl SettingsApp {
         paint_card_highlight(ui.painter(), response.rect, 16.0);
     }
 
-    /// Crosshair animation: shot pulse.
+    /// Crosshair animation: a single Off/On toggle with gap and duration.
     fn controls_animation(&mut self, ui: &mut egui::Ui) {
-        section_title(ui, t("Animation"));
-        if !self.crosshair.supports_animation() {
+        let supported = self.crosshair.supports_animation();
+        let mut toggle_clicked = false;
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot.center(), 2.6, pal().accent);
+            ui.label(
+                egui::RichText::new(t("Animation").to_uppercase())
+                    .size(9.5)
+                    .strong()
+                    .color(mix_color(pal().text, pal().muted, 0.30)),
+            );
+            if supported {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if toggle_pill(ui, self.crosshair.animation.on_shot, t("Animation"))
+                        .clicked()
+                    {
+                        toggle_clicked = true;
+                    }
+                });
+            }
+        });
+        ui.add_space(5.0);
+        if toggle_clicked {
+            self.crosshair.animation.on_shot = !self.crosshair.animation.on_shot;
+            self.anim = AnimRuntime::new();
+            self.anim_last_time = None;
+        }
+        if !supported {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t(
@@ -3751,44 +4274,24 @@ impl SettingsApp {
             );
             return;
         }
-        {
+        if self.crosshair.animation.on_shot {
             let anim = &mut self.crosshair.animation;
             let precision = self.designer_mode.precision();
-            ui.add_space(2.0);
-            ui.checkbox(
-                &mut anim.on_shot,
-                egui::RichText::new(t("Pulse on shot")).color(pal().text),
+            unit_slider(ui, t("Gap"), &mut anim.shot_gap, 0.0..=40.0, precision);
+            slider_row(
+                ui,
+                t("Duration"),
+                &mut anim.shot_ms,
+                40.0..=600.0,
+                precision,
+                t(" ms"),
             );
-            if anim.on_shot {
-                unit_slider(ui, t("Pulse gap"), &mut anim.shot_gap, 0.0..=40.0, precision);
-                slider_row(
-                    ui,
-                    t("Pulse duration"),
-                    &mut anim.shot_ms,
-                    40.0..=600.0,
-                    precision,
-                    t(" ms"),
-                );
-            }
         }
         self.crosshair.animation = self.crosshair.animation.sanitized();
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            if accent_button(ui, t("Preview shot"), 124.0).clicked() {
-                self.anim.trigger_shot();
-                self.anim_last_time = None;
-                ui.ctx().request_repaint();
-            }
-            if ghost_button(ui, t("Idle"), 84.0).clicked() {
-                self.anim = AnimRuntime::new();
-                self.anim_last_time = None;
-                self.preview_slot = None;
-            }
-        });
         ui.add(
             egui::Label::new(
                 egui::RichText::new(t(
-                    "Pulse and its timing are stored with the crosshair and work on the overlay. Click the preview to test a shot.",
+                    "Animation is stored with the crosshair and works on the overlay. Click the preview to test it.",
                 ))
                 .small()
                 .color(pal().muted_dim),
@@ -3805,7 +4308,7 @@ impl SettingsApp {
         let mut picked: Option<SimpleKind> = None;
         ui.horizontal_wrapped(|ui| {
             for kind in SimpleKind::ALL {
-                if chip_button(ui, kind.label(), current == kind).clicked() && current != kind {
+                if chip_button_key(ui, kind.key(), current == kind).clicked() && current != kind {
                     picked = Some(kind);
                 }
             }
@@ -3876,12 +4379,12 @@ impl SettingsApp {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(egui::RichText::new(t("Shape")).small().color(pal().muted));
+                stable_row_label(ui, "Shape", 11.0);
                 let mut shape = cross.shape;
-                if chip_button(ui, t("Cross"), shape == CrossShape::Cross).clicked() {
+                if chip_button_key(ui, "Cross", shape == CrossShape::Cross).clicked() {
                     shape = CrossShape::Cross;
                 }
-                if chip_button(ui, t("T-Cross"), shape == CrossShape::T).clicked() {
+                if chip_button_key(ui, "T-Cross", shape == CrossShape::T).clicked() {
                     shape = CrossShape::T;
                 }
                 cross.shape = shape;
@@ -3908,7 +4411,7 @@ impl SettingsApp {
                 egui::RichText::new(t("Round caps")).color(pal().text),
             );
             ui.add_space(2.0);
-            layer_color_row(ui, t("Cross color"), &mut cross.color);
+            layer_color_row(ui, "Cross color", &mut cross.color);
         }
         ui.add_space(12.0);
 
@@ -3925,7 +4428,7 @@ impl SettingsApp {
         }
         if let Some(dot) = &mut self.crosshair.dot {
             unit_slider(ui, t("Radius"), &mut dot.radius, 0.5..=50.0, precision);
-            layer_color_row(ui, t("Dot color"), &mut dot.color);
+            layer_color_row(ui, "Dot color", &mut dot.color);
         }
         ui.add_space(12.0);
 
@@ -3943,7 +4446,7 @@ impl SettingsApp {
         if let Some(ring) = &mut self.crosshair.ring {
             unit_slider(ui, t("Radius"), &mut ring.radius, 2.0..=200.0, precision);
             unit_slider(ui, t("Thickness"), &mut ring.thickness, 0.5..=20.0, precision);
-            layer_color_row(ui, t("Ring color"), &mut ring.color);
+            layer_color_row(ui, "Ring color", &mut ring.color);
         }
         ui.add_space(12.0);
 
@@ -3975,7 +4478,7 @@ impl SettingsApp {
         }
         if let Some(art) = &mut self.crosshair.art {
             unit_slider(ui, t("Pixel size"), &mut art.pixel_size, 0.5..=8.0, precision);
-            layer_color_row(ui, t("Art color"), &mut art.color);
+            layer_color_row(ui, "Art color", &mut art.color);
         }
         if self.crosshair.art.is_some() {
             let max_width = ui.available_width();
@@ -4053,7 +4556,7 @@ impl SettingsApp {
         let mut picked = current;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(9.0, 8.0);
-            ui.label(egui::RichText::new(t("Color")).small().color(pal().muted));
+            stable_row_label(ui, "Color", 11.0);
             ui.add_space(2.0);
             for palette in color_palette() {
                 let (rect, response) =
@@ -4112,7 +4615,7 @@ impl SettingsApp {
             egui::RichText::new(t("Outline")).color(pal().text),
         );
         if self.crosshair.outline {
-            layer_color_row(ui, t("Outline color"), &mut self.crosshair.outline_color);
+            layer_color_row(ui, "Outline color", &mut self.crosshair.outline_color);
             unit_slider(
                 ui,
                 t("Outline thickness"),
@@ -4162,11 +4665,111 @@ impl SettingsApp {
         let original = art;
 
         ui.add_space(6.0);
+        let mut import_clicked = false;
+        let mut auto_scale_clicked = false;
+        let mut remove_bg_changed = false;
         ui.horizontal_wrapped(|ui| {
-            if chip_button(ui, t("Brush"), self.art_tool == ArtTool::Brush).clicked() {
+            let import_w = stable_text_width(ui.ctx(), "Import image", 12.5) + 30.0;
+            if ghost_button(ui, t("Import image"), import_w).clicked() {
+                import_clicked = true;
+            }
+            let scale_w = stable_text_width(ui.ctx(), "Auto-scale", 12.5) + 30.0;
+            if ghost_button(ui, t("Auto-scale"), scale_w).clicked() {
+                auto_scale_clicked = true;
+            }
+            if ui
+                .checkbox(
+                    &mut self.art_remove_bg,
+                    egui::RichText::new(t("Remove background")).color(pal().text),
+                )
+                .changed()
+            {
+                remove_bg_changed = true;
+            }
+        });
+        if import_clicked {
+            match pick_image_file(self.window_hwnd()) {
+                Ok(Some(path)) => match load_art_source(&path) {
+                    Ok(source) => {
+                        let result = convert_image_to_art(
+                            &source.rgba,
+                            source.width,
+                            source.height,
+                            self.art_remove_bg,
+                        );
+                        match result {
+                            Ok(mut converted) => {
+                                converted.pixel_size = art_auto_scale(&converted);
+                                art = converted;
+                                self.art_source = Some(source);
+                                self.art_tool = ArtTool::Brush;
+                                self.notify(ui.ctx(), t("Image imported"));
+                            }
+                            Err(error) => {
+                                self.notify(
+                                    ui.ctx(),
+                                    tf(
+                                        "Could not import the image: {}",
+                                        &[&format!("{error:#}")],
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.notify(
+                            ui.ctx(),
+                            tf(
+                                "Could not import the image: {}",
+                                &[&format!("{error:#}")],
+                            ),
+                        );
+                    }
+                },
+                Ok(None) => {}
+                Err(error) => {
+                    self.notify(
+                        ui.ctx(),
+                        tf(
+                            "Could not import the image: {}",
+                            &[&format!("{error:#}")],
+                        ),
+                    );
+                }
+            }
+        }
+        if auto_scale_clicked {
+            art.pixel_size = art_auto_scale(&art);
+        }
+        if remove_bg_changed {
+            if let Some(source) = &self.art_source {
+                if let Ok(mut converted) = convert_image_to_art(
+                    &source.rgba,
+                    source.width,
+                    source.height,
+                    self.art_remove_bg,
+                ) {
+                    converted.pixel_size = art.pixel_size;
+                    art = converted;
+                }
+            }
+        }
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(t(
+                    "Import a picture and it becomes a 32×32 pixel-art crosshair. Remove background makes a plain background transparent; Auto-scale fits it to a comfortable size.",
+                ))
+                .small()
+                .color(pal().muted_dim),
+            )
+            .wrap(),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if chip_button_key(ui, "Brush", self.art_tool == ArtTool::Brush).clicked() {
                 self.art_tool = ArtTool::Brush;
             }
-            if chip_button(ui, t("Eraser"), self.art_tool == ArtTool::Eraser).clicked() {
+            if chip_button_key(ui, "Eraser", self.art_tool == ArtTool::Eraser).clicked() {
                 self.art_tool = ArtTool::Eraser;
             }
             ui.checkbox(
@@ -4308,6 +4911,7 @@ impl SettingsApp {
         let mut reset_clicked = false;
         let mut theme_clicked: Option<Theme> = None;
         let mut language_clicked: Option<Language> = None;
+        let mut renderer_clicked: Option<RenderBackend> = None;
         let mut capture_clicked: Option<HotkeyField> = None;
         let mut hotkeys_changed = false;
         let mut check_updates = false;
@@ -4316,7 +4920,12 @@ impl SettingsApp {
 
         settings_card(ui, t("Game mode"), |ui| {
             ui.horizontal(|ui| {
-                if switch_pill(ui, self.config.borderless_windowed).clicked() {
+                let borderless_tip = if self.config.borderless_windowed {
+                    t("Borderless Windowed mode enabled")
+                } else {
+                    t("Borderless Windowed mode disabled")
+                };
+                if switch_pill(ui, self.config.borderless_windowed, borderless_tip).clicked() {
                     borderless_clicked = true;
                 }
                 ui.add_space(4.0);
@@ -4410,14 +5019,10 @@ impl SettingsApp {
         // --- Appearance: theme and language --------------------------------
         settings_card(ui, t("Theme and language"), |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(t("Theme")).small().color(pal().muted));
+                stable_row_label(ui, "Theme", 11.0);
                 for option in Theme::ALL {
-                    let label = if option.is_dark() {
-                        t("Dark")
-                    } else {
-                        t("Light")
-                    };
-                    if chip_button(ui, label, self.config.theme == option).clicked()
+                    let key = if option.is_dark() { "Dark" } else { "Light" };
+                    if chip_button_key(ui, key, self.config.theme == option).clicked()
                         && self.config.theme != option
                     {
                         theme_clicked = Some(option);
@@ -4426,9 +5031,11 @@ impl SettingsApp {
             });
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(t("Language")).small().color(pal().muted));
+                stable_row_label(ui, "Language", 11.0);
                 for option in Language::ALL {
-                    if chip_button(ui, option.native_name(), self.config.language == option).clicked()
+                    let width = stable_text_width(ui.ctx(), option.native_name(), 11.5) + 28.0;
+                    if chip_button_sized(ui, option.native_name(), self.config.language == option, width)
+                        .clicked()
                         && self.config.language != option
                     {
                         language_clicked = Some(option);
@@ -4436,6 +5043,43 @@ impl SettingsApp {
                 }
             });
         });
+
+        // --- Renderer ------------------------------------------------------
+        settings_card(ui, t("Renderer"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                stable_row_label(ui, "Graphics backend", 11.0);
+                for option in RenderBackend::ALL {
+                    let width = stable_text_width(ui.ctx(), option.label(), 11.5) + 28.0;
+                    if chip_button_sized(
+                        ui,
+                        option.label(),
+                        self.config.renderer == option,
+                        width,
+                    )
+                    .clicked()
+                        && self.config.renderer != option
+                    {
+                        renderer_clicked = Some(option);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(t(
+                        "The renderer is used by the settings window. DX12 works on most Windows 10/11 systems; Vulkan can help on some drivers; OpenGL is the most compatible fallback. Restart OverHUD to apply. If the selected renderer is unavailable, OverHUD automatically falls back to OpenGL.",
+                    ))
+                    .small()
+                    .color(pal().muted),
+                )
+                .wrap(),
+            );
+        });
+        if let Some(option) = renderer_clicked {
+            self.config.renderer = option;
+            self.persist_config_notify(ui.ctx());
+            self.notify(ui.ctx(), t("Renderer changed. Restart OverHUD to apply."));
+        }
 
         // --- Hotkeys -------------------------------------------------------
         let hotkeys_card = settings_card(ui, t("Hotkeys"), |ui| {
@@ -4454,19 +5098,21 @@ impl SettingsApp {
             let rows = [
                 (
                     HotkeyField::Toggle,
-                    t("Hide / show overlay"),
+                    "Hide / show overlay",
                     self.config.hotkeys.toggle_visible.clone(),
-                    t("Hide / show overlay hotkey"),
+                    "Hide / show overlay hotkey",
                 ),
                 (
                     HotkeyField::Cycle,
-                    t("Next preset"),
+                    "Next preset",
                     self.config.hotkeys.cycle_preset.clone(),
-                    t("Next preset hotkey"),
+                    "Next preset hotkey",
                 ),
             ];
-            for (field, label, key, tooltip) in rows {
+            for (field, label_key, key, tooltip_key) in rows {
                 let capturing = self.hotkey_capture == Some(field);
+                let label = t(label_key);
+                let tooltip = t(tooltip_key);
                 let text = if capturing {
                     t("Press a key…")
                 } else {
@@ -4478,8 +5124,12 @@ impl SettingsApp {
                     .get(&egui::TextStyle::Body)
                     .map(|font| font.size)
                     .unwrap_or(13.0);
-                let label_width = measure_text(ui.ctx(), label, body_size) + 4.0;
-                let chip_width = measure_text(ui.ctx(), text, 11.5) + 36.0;
+                // Widths come from the widest of both languages, so the columns
+                // do not move when the interface language changes.
+                let label_width = stable_text_width(ui.ctx(), label_key, body_size) + 4.0;
+                let chip_width = stable_text_width(ui.ctx(), "Press a key…", 11.5)
+                    .max(measure_text(ui.ctx(), text, 11.5))
+                    + 36.0;
                 let column_width =
                     190.0_f32.min((ui.available_width() - chip_width - 8.0).max(0.0));
                 let same_row = column_width >= 70.0 && label_width <= column_width;
@@ -4490,7 +5140,7 @@ impl SettingsApp {
                             [column_width, 18.0],
                             egui::Label::new(egui::RichText::new(label).color(pal().text)),
                         );
-                        chip_clicked = chip_button(ui, text, capturing)
+                        chip_clicked = chip_button_sized(ui, text, capturing, chip_width)
                             .on_hover_text(tooltip)
                             .clicked();
                     });
@@ -4501,7 +5151,7 @@ impl SettingsApp {
                             egui::Label::new(egui::RichText::new(label).color(pal().text)).wrap(),
                         );
                         ui.add_space(2.0);
-                        chip_clicked = chip_button(ui, text, capturing)
+                        chip_clicked = chip_button_sized(ui, text, capturing, chip_width)
                             .on_hover_text(tooltip)
                             .clicked();
                     });
@@ -4530,7 +5180,7 @@ impl SettingsApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(
-                        t("The overlay is drawn through GDI (CPU) and does not depend on the graphics card; the settings window uses wgpu (DX12) with an automatic fallback to OpenGL (glow) when DX12 is unavailable."),
+                        t("The overlay is drawn through GDI (CPU) and does not depend on the graphics card; the settings window uses the selected renderer (DX12, Vulkan or OpenGL) with an automatic fallback to OpenGL."),
                     )
                     .small()
                     .color(pal().muted),
@@ -5352,8 +6002,7 @@ impl eframe::App for SettingsApp {
         self.import_dialog(ctx);
         self.draw_toast(ctx);
 
-        let len = self.library.saved_crosshairs.len();
-        self.card_previews.retain(|index, _| *index < len);
+        self.purge_card_previews();
         // Tray menu labels (language, presets, active crosshair name) are always
         // in sync with the interface.
         self.publish_tray();
@@ -5450,14 +6099,12 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, tooltip: &str, icon: Icon) -> e
     );
     painter.galley(label_pos, galley, color);
 
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip)
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Toggle switch: contrasting fill in the "on" position,
 /// muted — in the "off" position.
-fn switch_pill(ui: &mut egui::Ui, on: bool) -> egui::Response {
+fn switch_pill(ui: &mut egui::Ui, on: bool, tooltip: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(46.0, 24.0), egui::Sense::click());
     let hovered = response.hovered();
     let painter = ui.painter();
@@ -5509,14 +6156,10 @@ fn switch_pill(ui: &mut egui::Ui, on: bool) -> egui::Response {
 
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if on {
-            t("Borderless Windowed mode enabled")
-        } else {
-            t("Borderless Windowed mode disabled")
-        })
+        .on_hover_text(tooltip)
 }
 
-fn toggle_pill(ui: &mut egui::Ui, on: bool) -> egui::Response {
+fn toggle_pill(ui: &mut egui::Ui, on: bool, tooltip: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(72.0, 30.0), egui::Sense::click());
     let hovered = response.hovered();
     let painter = ui.painter();
@@ -5579,7 +6222,7 @@ fn toggle_pill(ui: &mut egui::Ui, on: bool) -> egui::Response {
 
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(t("Hide / show overlay"))
+        .on_hover_text(tooltip)
 }
 
 /// OverHUD logo in the header: raster "OH" mark with a Santa hat and
@@ -5651,7 +6294,13 @@ fn soft_button(
     min_size: egui::Vec2,
     palette: ButtonPalette,
 ) -> egui::Response {
-    ui.scope(|ui| {
+    // The style is changed on the current `Ui` instead of inside `ui.scope(...)`:
+    // a scoped child never takes part in the parent's wrapping layout, so
+    // buttons inside `horizontal_wrapped` would overflow narrow cards instead
+    // of moving to the next row. The previous widget visuals are restored
+    // right after the button is added.
+    let previous = ui.style().visuals.widgets.clone();
+    {
         let widgets = &mut ui.style_mut().visuals.widgets;
         let rounding = egui::Rounding::same(palette.rounding);
 
@@ -5681,15 +6330,14 @@ fn soft_button(
         widgets.noninteractive.bg_fill = palette.disabled;
         widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, palette.stroke);
         widgets.noninteractive.rounding = rounding;
-
-        ui.add(
-            egui::Button::new(text)
-                .min_size(min_size)
-                .wrap_mode(egui::TextWrapMode::Extend),
-        )
-    })
-    .inner
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+    let response = ui.add(
+        egui::Button::new(text)
+            .min_size(min_size)
+            .wrap_mode(egui::TextWrapMode::Extend),
+    );
+    ui.style_mut().visuals.widgets = previous;
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn accent_palette() -> ButtonPalette {
@@ -5729,7 +6377,7 @@ fn delete_palette() -> ButtonPalette {
     }
 }
 
-fn top_action(ui: &mut egui::Ui, text: &str) -> egui::Response {
+fn top_action(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     let dark = theme::theme().is_dark();
     let palette = ButtonPalette {
         fill: egui::Color32::TRANSPARENT,
@@ -5746,13 +6394,18 @@ fn top_action(ui: &mut egui::Ui, text: &str) -> egui::Response {
             .size(9.0)
             .strong()
             .color(mix_color(pal().text, pal().muted, 0.55)),
-        egui::vec2(0.0, 32.0),
+        egui::vec2(width, 32.0),
         palette,
     )
 }
 
 /// Small toggle button (chip) for selecting shape/mode/tool.
-fn chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+fn chip_button_sized(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
     if selected {
         soft_button(
             ui,
@@ -5760,17 +6413,24 @@ fn chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response
                 .size(11.5)
                 .strong()
                 .color(pal().on_accent),
-            egui::vec2(0.0, 30.0),
+            egui::vec2(width, 30.0),
             accent_palette(),
         )
     } else {
         soft_button(
             ui,
             egui::RichText::new(label).size(11.5).color(pal().text),
-            egui::vec2(0.0, 30.0),
+            egui::vec2(width, 30.0),
             ghost_palette(),
         )
     }
+}
+
+/// Chip whose label is a localization key: the width is the same in English
+/// and Russian so neighbouring controls do not move when the language changes.
+fn chip_button_key(ui: &mut egui::Ui, key: &'static str, selected: bool) -> egui::Response {
+    let width = stable_text_width(ui.ctx(), key, 11.5) + 28.0;
+    chip_button_sized(ui, t(key), selected, width)
 }
 
 /// Primary contrasting button (accent fill).
@@ -5967,11 +6627,12 @@ fn ray_row(
     });
 }
 
-/// "Label + layer color picker" row (color is stored as RGBA).
-fn layer_color_row(ui: &mut egui::Ui, label: &str, color: &mut [u8; 4]) {
+/// "Label + layer color picker" row (color is stored as RGBA). The label is a
+/// localization key with a width that is stable across languages.
+fn layer_color_row(ui: &mut egui::Ui, label_key: &'static str, color: &mut [u8; 4]) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(egui::RichText::new(label).small().color(pal().muted));
+        stable_row_label(ui, label_key, 11.0);
         let mut picked = rgb_of(*color);
         if ui.color_edit_button_srgba(&mut picked).changed() {
             *color = [picked.r(), picked.g(), picked.b(), 255];
@@ -6082,16 +6743,15 @@ fn library_card(
     width: f32,
     item: &SavedCrosshair,
     active: bool,
-    slot: Option<PreviewSlot>,
+    slot: &mut Option<PreviewSlot>,
     borderless: bool,
-) -> (LibraryAction, Option<PreviewSlot>) {
+) -> LibraryAction {
     let mut action = LibraryAction {
         use_preset: false,
         edit: false,
         export: false,
         delete: false,
     };
-    let mut slot = slot;
     let dark = theme::theme().is_dark();
 
     let response = egui::Frame::none()
@@ -6122,7 +6782,7 @@ fn library_card(
                 let sig = preview_signature(&preview, "card", px_w, px_h, px_per_unit);
                 if slot.as_ref().map(|s| s.sig != sig).unwrap_or(true) {
                     if let Some(image) = render_preview_image(&preview, px_w, px_h, px_per_unit) {
-                        match &mut slot {
+                        match slot {
                             Some(existing) => {
                                 existing.tex.set(image, egui::TextureOptions::LINEAR);
                                 existing.sig = sig;
@@ -6133,7 +6793,7 @@ fn library_card(
                                     image,
                                     egui::TextureOptions::LINEAR,
                                 );
-                                slot = Some(PreviewSlot { sig, tex });
+                                *slot = Some(PreviewSlot { sig, tex });
                             }
                         }
                     }
@@ -6143,7 +6803,7 @@ fn library_card(
                 let preview_rounding = egui::Rounding::same(11.0);
                 painter.rect_filled(rect, preview_rounding, pal().preview_canvas);
                 paint_preview_guides(painter, rect);
-                if let Some(existing) = &slot {
+                if let Some(existing) = slot.as_ref() {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     painter.image(existing.tex.id(), rect, uv, egui::Color32::WHITE);
                 }
@@ -6213,10 +6873,10 @@ fn library_card(
                 ui.add_space(13.0);
                 let button_gap = 7.0;
                 let button_size = 11.0;
-                let button_labels = [t("Use"), t("Edit"), t("Export"), t("Delete")];
+                let button_labels = ["Use", "Edit", "Export", "Delete"];
                 let needed_width: f32 = button_labels
                     .iter()
-                    .map(|label| measure_text(ui.ctx(), label, button_size) + 28.0)
+                    .map(|key| stable_text_width(ui.ctx(), key, button_size) + 28.0)
                     .sum::<f32>()
                     + button_gap * 3.0;
                 let inner_width = ui.available_width();
@@ -6284,7 +6944,7 @@ fn library_card(
         .response;
     paint_card_highlight(ui.painter(), response.rect, 16.0);
 
-    (action, slot)
+    action
 }
 
 // ---------------------------------------------------------------------------
@@ -6852,9 +7512,10 @@ fn configure_style(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_simple_kind_to, base64_url_decode, base64_url_encode, crosshair_from_value,
-        decode_share_payload, encode_crosshair_payload, extract_share_code, opacity_from_percent,
-        opacity_percent, parse_import_text, preview_zoom, simple_kind_of, LibraryState, SimpleKind,
+        apply_simple_kind_to, art_auto_scale, base64_url_decode, base64_url_encode,
+        convert_image_to_art, crosshair_from_value, decode_share_payload, encode_crosshair_payload,
+        extract_share_code, opacity_from_percent, opacity_percent, parse_import_text, preview_zoom,
+        simple_kind_of, LibraryState, SimpleKind, ART_SIZE,
     };
     use crate::crosshair::{CrossShape, Crosshair, DotCfg, PixelArt};
     use crate::i18n::t;
@@ -7180,6 +7841,110 @@ mod tests {
         // Negative and special values.
         assert_eq!(format_slider_number(-2.5, 4), "-2.5");
         assert_eq!(format_slider_number(f64::NAN, 4), "NaN");
+    }
+
+    fn art_cell_count(art: &PixelArt) -> usize {
+        let mut count = 0;
+        for y in 0..ART_SIZE {
+            for x in 0..ART_SIZE {
+                if art.get(x, y) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn image_import_converts_picture_and_removes_plain_background() {
+        let (width, height) = (16usize, 16usize);
+        let mut rgba = vec![0u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let index = (y * width + x) * 4;
+                // A plus-shaped mark on a plain white background: its bounding
+                // box includes the white corners.
+                let horizontal = (4..12).contains(&x) && (7..9).contains(&y);
+                let vertical = (7..9).contains(&x) && (4..12).contains(&y);
+                let color = if horizontal || vertical {
+                    [10, 20, 30, 255]
+                } else {
+                    [255, 255, 255, 255]
+                };
+                rgba[index..index + 4].copy_from_slice(&color);
+            }
+        }
+
+        let plain = convert_image_to_art(&rgba, width, height, false).expect("plain conversion");
+        let removed = convert_image_to_art(&rgba, width, height, true).expect("with bg removal");
+        let plain_cells = art_cell_count(&plain);
+        let removed_cells = art_cell_count(&removed);
+        assert!(removed_cells > 0, "artwork must not be empty");
+        assert!(
+            removed_cells < plain_cells,
+            "background removal must drop the white background: {removed_cells} vs {plain_cells}"
+        );
+        assert!(!removed.get(0, 0), "white corners must become transparent");
+        assert!(removed.get(16, 16), "the mark center must stay filled");
+        assert_eq!(removed.color, [10, 20, 30, 255], "foreground color is kept");
+        let scale = art_auto_scale(&removed);
+        assert!((0.5..=8.0).contains(&scale), "auto scale {scale}");
+    }
+
+    #[test]
+    fn image_import_uses_transparency_and_rejects_empty_pictures() {
+        let (width, height) = (8usize, 8usize);
+        let mut empty = vec![0u8; width * height * 4];
+        assert!(convert_image_to_art(&empty, width, height, false).is_err());
+
+        for y in 3..5 {
+            for x in 3..5 {
+                let index = (y * width + x) * 4;
+                empty[index..index + 4].copy_from_slice(&[255, 0, 0, 255]);
+            }
+        }
+        let art = convert_image_to_art(&empty, width, height, false).expect("transparent png");
+        assert_eq!(art.color, [255, 0, 0, 255]);
+        assert!(art_cell_count(&art) > 0);
+    }
+
+    #[test]
+    fn image_import_keeps_aspect_ratio_and_auto_scale_fits_extent() {
+        let (width, height) = (16usize, 16usize);
+        let mut rgba = vec![0u8; width * height * 4];
+        for x in 4..12 {
+            for y in 7..9 {
+                let index = (y * width + x) * 4;
+                rgba[index..index + 4].copy_from_slice(&[0, 255, 0, 255]);
+            }
+        }
+        let art = convert_image_to_art(&rgba, width, height, false).expect("wide bar");
+        let mut min_x = ART_SIZE;
+        let mut max_x = 0;
+        let mut min_y = ART_SIZE;
+        let mut max_y = 0;
+        for y in 0..ART_SIZE {
+            for x in 0..ART_SIZE {
+                if art.get(x, y) {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        let span_x = max_x - min_x + 1;
+        let span_y = max_y - min_y + 1;
+        assert!(span_x > span_y * 2, "bar must stay wide: {span_x}x{span_y}");
+        let scale = art_auto_scale(&art);
+        assert!(
+            (scale - (32.0 / span_x.max(span_y) as f32).clamp(0.5, 8.0)).abs() < 0.02,
+            "scale {scale} for span {span_x}x{span_y}"
+        );
+
+        let mut single = PixelArt::default();
+        single.set(16, 16, true);
+        assert_eq!(art_auto_scale(&single), 8.0);
     }
 }
 

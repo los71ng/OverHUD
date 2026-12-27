@@ -8,7 +8,7 @@
 # 2) copies the exe to installer\payload\overhud.exe
 # 3) compiles installer\Setup.cs with the C# compiler from .NET Framework 4.x
 #    (csc.exe ships with Windows 10/11) and embeds the exe as a resource
-# 4) result: dist\OverHUD-Setup-1.1.2.exe (the setup is the only deliverable;
+# 4) result: dist\OverHUD-Setup-1.1.3.exe (the setup is the only deliverable;
 #    no portable exe is produced)
 #
 # Run from the project folder:  powershell -ExecutionPolicy Bypass -File .\build-setup.ps1
@@ -42,7 +42,7 @@ if (-not (Test-Path $csc)) {
 
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$setup = Join-Path $dist 'OverHUD-Setup-1.1.2.exe'
+$setup = Join-Path $dist 'OverHUD-Setup-1.1.3.exe'
 
 Write-Host '==> Compiling the installer'
 $cscArgs = @(

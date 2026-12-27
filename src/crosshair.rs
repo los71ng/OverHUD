@@ -1894,6 +1894,103 @@ mod tests {
         assert!((posed.thickness - 1.0).abs() < 1e-4);
     }
 
+    /// Horizontal bounding box (left, right pixel columns with any visible pixel)
+    /// of the drawn crosshair inside `pixmap`.
+    fn drawn_columns(pixmap: &Pixmap) -> (usize, usize) {
+        let width = pixmap.width() as usize;
+        let mut left = usize::MAX;
+        let mut right = 0usize;
+        for (index, pixel) in pixmap.data().chunks_exact(4).enumerate() {
+            if pixel[3] > 0 {
+                let x = index % width;
+                left = left.min(x);
+                right = right.max(x);
+            }
+        }
+        assert!(left != usize::MAX, "nothing was drawn");
+        (left, right)
+    }
+
+    #[test]
+    fn t_shape_pulse_renders_wider_bar_and_stays_inside_animated_extent() {
+        let mut c = Crosshair::default();
+        c.dot = None;
+        c.outline = true;
+        c.outline_thickness = 0.5;
+        c.cross = Some(CrossCfg {
+            shape: CrossShape::T,
+            top: false,
+            bottom: true,
+            left: true,
+            right: true,
+            len_top: 0.0,
+            len_bottom: 12.0,
+            len_left: 16.0,
+            len_right: 16.0,
+            gap: 3.0,
+            thickness: 2.0,
+            color: [255, 255, 255, 255],
+            ..CrossCfg::default()
+        });
+        let shot_gap = 6.0;
+        c.animation = AnimCfg {
+            on_shot: true,
+            shot_gap,
+            shot_ms: 140.0,
+        };
+
+        let rest_extent = c.extent_units();
+        let animated_extent = c.extent_units_with_animation();
+        assert!(
+            (animated_extent - (rest_extent + shot_gap)).abs() < 1e-4,
+            "rest {rest_extent}, animated {animated_extent}"
+        );
+
+        // Animation disabled: the extent ignores the pulse gap.
+        let mut off = c;
+        off.animation.on_shot = false;
+        assert!((off.extent_units_with_animation() - rest_extent).abs() < 1e-4);
+
+        let posed = c.posed(AnimPose {
+            gap_extra: shot_gap,
+            scale: 1.0,
+            rot_extra: 0.0,
+            opacity_mul: 1.0,
+        });
+        let posed_cross = posed.cross.expect("cross");
+        assert!((posed_cross.gap - 9.0).abs() < 1e-4);
+        // The stem stays below the bar and is not scaled by the pulse.
+        assert!((posed_cross.len_bottom - 12.0).abs() < 1e-4);
+
+        let scale = 4.0_f32;
+        let half = (animated_extent * scale).ceil() as usize + 10;
+        let side = (half * 2) as u32;
+        let mut rest_pm = Pixmap::new(side, side).expect("pixmap");
+        c.draw_at(&mut rest_pm, half as f32, half as f32, scale);
+        let mut pulsed_pm = Pixmap::new(side, side).expect("pixmap");
+        posed.draw_at(&mut pulsed_pm, half as f32, half as f32, scale);
+
+        let (rest_left, rest_right) = drawn_columns(&rest_pm);
+        let (pulse_left, pulse_right) = drawn_columns(&pulsed_pm);
+        let grown_left = rest_left - pulse_left;
+        let grown_right = pulse_right - rest_right;
+        let expected = shot_gap * scale;
+        assert!(
+            (grown_left as f32 - expected).abs() <= 3.0
+                && (grown_right as f32 - expected).abs() <= 3.0,
+            "pulse must widen the T bar by ~{expected}px per side: left {grown_left}, right {grown_right}"
+        );
+
+        // Everything drawn during the pulse stays inside the animated extent
+        // (the overlay sizes its window from it, so nothing is clipped).
+        let reach = animated_extent * scale;
+        let center = half as f32;
+        assert!(
+            (pulse_left as f32) >= center - reach - 2.0 && (pulse_right as f32) <= center + reach + 2.0,
+            "pulse columns {pulse_left}..={pulse_right} exceed reach {reach}"
+        );
+    }
+
     #[test]
     fn animation_is_disabled_for_dot_and_art_only_crosshairs() {
         let mut dot = Crosshair::default();

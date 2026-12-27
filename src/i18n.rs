@@ -218,13 +218,11 @@ pub fn ru(en: &str) -> &str {
         "Animation" => "Анимация",
         "Animation is available for crosshairs (cross, T-cross, ring). Dot-only and pixel art stay still."
             => "Анимация доступна для прицелов (крест, Т-крест, кольцо). Точка и рисунок остаются неподвижными.",
-        "Pulse on shot" => "Импульс при выстреле",
-        "Pulse gap" => "Разлёт при выстреле",
-        "Pulse duration" => "Длительность импульса",
+        "Gap" => "Разлёт",
+        "Duration" => "Длительность",
         "ms" => "мс",
-        "Preview shot" => "Тестовый выстрел",
-        "Pulse and its timing are stored with the crosshair and work on the overlay. Click the preview to test a shot."
-            => "Импульс и его тайминги хранятся вместе с прицелом и работают на оверлее. Нажмите на превью, чтобы проверить выстрел.",
+        "Animation is stored with the crosshair and works on the overlay. Click the preview to test it."
+            => "Анимация хранится вместе с прицелом и работает на оверлее. Нажмите на превью, чтобы проверить её.",
         "%" => "%",
         " u" => " у.е.",
 
@@ -244,8 +242,14 @@ pub fn ru(en: &str) -> &str {
         "Could not read monitor information" => "Не удалось определить параметры монитора",
         "The crosshair scales with the screen height and is centered on the physical center of the monitor. Standard, non-standard and custom resolutions are supported; when the resolution changes, the overlay recalculates automatically."
             => "Прицел масштабируется пропорционально высоте экрана и центрируется по физическому центру монитора. Поддерживаются стандартные, нестандартные и кастомные разрешения; при смене разрешения оверлей пересчитывается автоматически.",
-        "The overlay is drawn through GDI (CPU) and does not depend on the graphics card; the settings window uses wgpu (DX12) with an automatic fallback to OpenGL (glow) when DX12 is unavailable."
-            => "Оверлей рисуется через GDI (CPU) и не зависит от видеокарты; окно настроек использует wgpu (DX12) с автоматическим откатом на OpenGL (glow), если DX12 недоступен.",
+        "The overlay is drawn through GDI (CPU) and does not depend on the graphics card; the settings window uses the selected renderer (DX12, Vulkan or OpenGL) with an automatic fallback to OpenGL."
+            => "Оверлей рисуется через GDI (CPU) и не зависит от видеокарты; окно настроек использует выбранный рендерер (DX12, Vulkan или OpenGL) с автоматическим откатом на OpenGL.",
+        "Renderer" => "Рендерер",
+        "Graphics backend" => "Графический бэкенд",
+        "The renderer is used by the settings window. DX12 works on most Windows 10/11 systems; Vulkan can help on some drivers; OpenGL is the most compatible fallback. Restart OverHUD to apply. If the selected renderer is unavailable, OverHUD automatically falls back to OpenGL."
+            => "Рендерер используется окном настроек. DX12 работает в большинстве систем Windows 10/11; Vulkan может помочь на некоторых драйверах; OpenGL — самый совместимый запасной вариант. Перезапустите OverHUD, чтобы применить выбор. Если выбранный рендерер недоступен, OverHUD автоматически переключится на OpenGL.",
+        "Renderer changed. Restart OverHUD to apply."
+            => "Рендерер изменён. Перезапустите OverHUD, чтобы применить.",
         "Hotkeys" => "Горячие клавиши",
         "Hide / show overlay" => "Показать / скрыть оверлей",
         "Next preset" => "Следующий пресет",
@@ -399,12 +403,19 @@ pub fn ru(en: &str) -> &str {
             => "Кнопка Export копирует параметры прицела в буфер обмена как JSON; Import вставляет их обратно.",
         "Profile" => "Профиль",
         "PREVIEW" => "ПРЕВЬЮ",
-        "Shot" => "Выстрел",
-        "Idle" => "Покой",
         "REAL-TIME PREVIEW" => "ЖИВОЕ ПРЕВЬЮ",
-        "Preview the animation" => "Предпросмотр анимации",
-        "The preview plays the shot pulse exactly as the overlay does."
-            => "Превью проигрывает импульс выстрела точно так же, как оверлей.",
+        "Import image" => "Импорт картинки",
+        "Auto-scale" => "Автомасштабирование",
+        "Remove background" => "Убрать фон",
+        "Import a picture and it becomes a 32×32 pixel-art crosshair. Remove background makes a plain background transparent; Auto-scale fits it to a comfortable size."
+            => "Импортируйте картинку — она превратится в пиксель-арт прицел 32×32. «Убрать фон» делает однотонный фон прозрачным, «Автомасштабирование» подбирает удобный размер.",
+        "Image imported" => "Картинка импортирована",
+        "Could not import the image: {}" => "Не удалось импортировать картинку: {}",
+        "Choose an image" => "Выберите картинку",
+        "file dialog error: {}" => "ошибка диалога выбора файла: {}",
+        "could not read the image file: {}" => "не удалось прочитать файл картинки: {}",
+        "could not decode the image" => "не удалось декодировать картинку",
+        "the image has no visible pixels" => "на картинке нет видимых пикселей",
         "Vector layers" => "Векторные слои",
         "Raster layers" => "Растровые слои",
         "No raster layers yet. Enable Pixel art to draw a 32×32 sprite."

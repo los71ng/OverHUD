@@ -23,6 +23,7 @@ mod tray;
 mod update;
 
 use anyhow::Context;
+use config::RenderBackend;
 use std::sync::{Arc, Mutex};
 
 /// How much of the monitor work area the client area may occupy.
@@ -35,8 +36,9 @@ const MAX_ZOOM: f32 = 1.5;
 /// Minimum window size in logical layout points (before scaling).
 const MIN_LAYOUT_WIDTH: f32 = 360.0;
 const MIN_LAYOUT_HEIGHT: f32 = 480.0;
-/// Command-line argument / environment variable for selecting OpenGL.
-const RENDERER_ARG: &str = "--renderer=glow";
+/// Command-line argument prefix / environment variable for selecting the renderer.
+const RENDERER_ARG_PREFIX: &str = "--renderer=";
+const RENDERER_GLOW_ARG: &str = "--renderer=glow";
 const RENDERER_ENV: &str = "CROSSHAIR_RENDERER";
 /// "Show window now" argument (even when a normal launch starts in the tray).
 const SHOW_WINDOW_ARG: &str = "--show-window";
@@ -92,12 +94,16 @@ fn main() -> anyhow::Result<()> {
     i18n::set_language(config.language);
     theme::set_theme(config.theme);
 
+    let presets = settings_ui::load_library_presets();
+    let active_preset = config
+        .active_preset
+        .filter(|index| *index < presets.len());
     let initial = overlay::OverlaySettings {
         crosshair: config.active_crosshair().sanitized(),
         borderless_windowed: config.borderless_windowed,
         hotkeys: config.hotkeys.clone(),
-        presets: Vec::new(),
-        active_preset: None,
+        presets,
+        active_preset,
         rev: 0,
     };
     let shared = Arc::new(Mutex::new(initial));
@@ -105,8 +111,12 @@ fn main() -> anyhow::Result<()> {
 
     let overlay_handle = overlay::spawn(shared.clone(), rx).context("starting the overlay")?;
 
-    let renderer = requested_renderer();
-    let result = run_ui(renderer, &shared, &tx, config.clone(), start_hidden);
+    let backend = requested_backend(config.renderer);
+    let renderer = match backend {
+        RenderBackend::OpenGl => eframe::Renderer::Glow,
+        RenderBackend::Dx12 | RenderBackend::Vulkan => eframe::Renderer::Wgpu,
+    };
+    let result = run_ui(renderer, backend, &shared, &tx, config.clone(), start_hidden);
 
     match result {
         Ok(()) => {
@@ -130,17 +140,39 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Which renderer was requested for this process.
-fn requested_renderer() -> eframe::Renderer {
-    let by_env = std::env::var(RENDERER_ENV)
-        .map(|value| value.eq_ignore_ascii_case("glow"))
-        .unwrap_or(false);
-    let by_arg = std::env::args().any(|arg| arg == RENDERER_ARG);
-    if by_env || by_arg {
-        eframe::Renderer::Glow
+/// Parses a renderer name from the CLI/environment (`dx12`, `vulkan`, `opengl`, `glow`).
+fn parse_renderer_name(name: &str) -> Option<RenderBackend> {
+    let name = name.trim();
+    if name.eq_ignore_ascii_case("dx12") || name.eq_ignore_ascii_case("d3d12") {
+        Some(RenderBackend::Dx12)
+    } else if name.eq_ignore_ascii_case("vulkan") || name.eq_ignore_ascii_case("vk") {
+        Some(RenderBackend::Vulkan)
+    } else if name.eq_ignore_ascii_case("opengl")
+        || name.eq_ignore_ascii_case("glow")
+        || name.eq_ignore_ascii_case("gl")
+    {
+        Some(RenderBackend::OpenGl)
     } else {
-        eframe::Renderer::Wgpu
+        None
     }
+}
+
+/// Which backend was requested for this process: CLI argument first, then the
+/// environment variable, then the saved config value.
+fn requested_backend(configured: RenderBackend) -> RenderBackend {
+    if let Some(arg) = std::env::args()
+        .find_map(|arg| arg.strip_prefix(RENDERER_ARG_PREFIX).map(str::to_owned))
+    {
+        if let Some(backend) = parse_renderer_name(&arg) {
+            return backend;
+        }
+    }
+    if let Ok(value) = std::env::var(RENDERER_ENV) {
+        if let Some(backend) = parse_renderer_name(&value) {
+            return backend;
+        }
+    }
+    configured
 }
 
 /// Is this process a restart with OpenGL after wgpu failed?
@@ -154,7 +186,7 @@ fn is_fallback_child() -> bool {
 fn relaunch_with_glow() -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("could not determine the exe path")?;
     let status = std::process::Command::new(exe)
-        .arg(RENDERER_ARG)
+        .arg(RENDERER_GLOW_ARG)
         .arg(SHOW_WINDOW_ARG)
         .env(RENDERER_ENV, "glow")
         .env(FALLBACK_CHILD_ENV, "1")
@@ -172,6 +204,7 @@ fn relaunch_with_glow() -> anyhow::Result<()> {
 /// the app lives in the system tray until the user opens the window.
 fn run_ui(
     renderer: eframe::Renderer,
+    backend: RenderBackend,
     shared: &Arc<Mutex<overlay::OverlaySettings>>,
     tx: &crossbeam_channel::Sender<overlay::OverlaySettings>,
     config: config::AppConfig,
@@ -189,6 +222,11 @@ fn run_ui(
     // No preferences: any available graphics card will do (discrete,
     // integrated, or the software WARP adapter).
     wgpu_options.power_preference = eframe::wgpu::PowerPreference::None;
+    wgpu_options.supported_backends = match backend {
+        RenderBackend::Dx12 => eframe::wgpu::Backends::DX12,
+        RenderBackend::Vulkan => eframe::wgpu::Backends::VULKAN,
+        RenderBackend::OpenGl => eframe::wgpu::Backends::empty(),
+    };
 
     let native_options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -330,6 +368,23 @@ fn enable_dpi_awareness() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renderer_names_parse_for_cli_and_env() {
+        for (name, expected) in [
+            ("dx12", RenderBackend::Dx12),
+            ("D3D12", RenderBackend::Dx12),
+            (" vulkan ", RenderBackend::Vulkan),
+            ("VK", RenderBackend::Vulkan),
+            ("opengl", RenderBackend::OpenGl),
+            ("glow", RenderBackend::OpenGl),
+            ("GL", RenderBackend::OpenGl),
+        ] {
+            assert_eq!(parse_renderer_name(name), Some(expected), "{name}");
+        }
+        assert_eq!(parse_renderer_name("metal"), None);
+        assert_eq!(parse_renderer_name(""), None);
+    }
 
     #[test]
     fn window_layout_fits_target_resolutions() {

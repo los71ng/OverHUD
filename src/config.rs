@@ -41,6 +41,46 @@ fn default_nudge_step() -> f32 {
     1.0
 }
 
+/// Graphics backend used by the settings window (the overlay itself is GDI/CPU).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderBackend {
+    /// Direct3D 12 (default; includes software WARP).
+    #[default]
+    Dx12,
+    /// Vulkan.
+    Vulkan,
+    /// OpenGL (glow).
+    OpenGl,
+}
+
+impl RenderBackend {
+    pub const ALL: [RenderBackend; 3] = [
+        RenderBackend::Dx12,
+        RenderBackend::Vulkan,
+        RenderBackend::OpenGl,
+    ];
+
+    /// Human-readable backend name (not translated).
+    pub fn label(self) -> &'static str {
+        match self {
+            RenderBackend::Dx12 => "DX12",
+            RenderBackend::Vulkan => "Vulkan",
+            RenderBackend::OpenGl => "OpenGL",
+        }
+    }
+
+    /// Stable identifier used in `config.json` and CLI arguments.
+    #[allow(dead_code)]
+    pub fn code(self) -> &'static str {
+        match self {
+            RenderBackend::Dx12 => "dx12",
+            RenderBackend::Vulkan => "vulkan",
+            RenderBackend::OpenGl => "opengl",
+        }
+    }
+}
+
 /// Overlay hotkeys and arrow-key nudge step.
 ///
 /// Keys are stored as names (`F8`, `Left`, `A`, `Space`, …) so they are
@@ -242,6 +282,13 @@ pub struct AppConfig {
     /// Overlay hotkeys.
     #[serde(default)]
     pub hotkeys: HotkeyCfg,
+    /// Graphics backend for the settings window (DX12 by default).
+    #[serde(default)]
+    pub renderer: RenderBackend,
+    /// Index of the library preset currently applied to the overlay, if any.
+    /// Persisted so the same crosshair/preset is restored after exit or crash.
+    #[serde(default)]
+    pub active_preset: Option<usize>,
     /// Check for updates on startup.
     #[serde(default = "default_true")]
     pub auto_update_check: bool,
@@ -267,6 +314,8 @@ impl Default for AppConfig {
             language: Language::default(),
             theme: Theme::default(),
             hotkeys: HotkeyCfg::default(),
+            renderer: RenderBackend::default(),
+            active_preset: None,
             auto_update_check: true,
             last_update_check: None,
             first_run_complete: false,
@@ -292,6 +341,9 @@ impl AppConfig {
             }
         }
         self.hotkeys.normalize();
+        if self.active_preset == Some(usize::MAX) {
+            self.active_preset = None;
+        }
     }
 
     /// Settings of the active profile (or defaults if the profile is missing).
@@ -533,6 +585,46 @@ mod tests {
         let json = serde_json::to_string(&config).expect("serialize");
         let parsed = parse_config(&json).expect("parse");
         assert!(parsed.first_run_complete);
+    }
+
+    #[test]
+    fn renderer_and_active_preset_roundtrip() {
+        let default = AppConfig::default();
+        assert_eq!(default.renderer, RenderBackend::Dx12);
+        assert_eq!(default.active_preset, None);
+
+        for backend in RenderBackend::ALL {
+            let mut config = AppConfig::default();
+            config.renderer = backend;
+            config.active_preset = Some(4);
+            let json = serde_json::to_string(&config).expect("serialize");
+            assert!(
+                json.contains(&format!("\"renderer\":\"{}\"", backend.code())),
+                "{json}"
+            );
+            let parsed = parse_config(&json).expect("parse");
+            assert_eq!(parsed.renderer, backend);
+            assert_eq!(parsed.active_preset, Some(4));
+        }
+    }
+
+    #[test]
+    fn old_config_defaults_to_dx12_and_clears_broken_active_preset() {
+        let old = r#"{
+            "active_profile": "Default",
+            "profiles": { "Default": {"visible": true} }
+        }"#;
+        let parsed = parse_config(old).expect("old config");
+        assert_eq!(parsed.renderer, RenderBackend::Dx12);
+        assert_eq!(parsed.active_preset, None);
+
+        let broken = r#"{
+            "active_profile": "Default",
+            "profiles": { "Default": {"visible": true} },
+            "active_preset": 18446744073709551615
+        }"#;
+        let parsed = parse_config(broken).expect("broken preset index");
+        assert_eq!(parsed.active_preset, None);
     }
 
     #[test]
