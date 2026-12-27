@@ -12,7 +12,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0a84ff?style=flat-square&logo=windows&logoColor=white)](#)
 [![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust&logoColor=white)](#)
 [![egui](https://img.shields.io/badge/egui-0.29-ff5c7a?style=flat-square)](#)
-[![Version](https://img.shields.io/badge/version-1.1.3-00b894?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-1.1.4-00b894?style=flat-square)](#)
 
 <a href="#features">Features</a> ·
 <a href="#screenshots">Screenshots</a> ·
@@ -55,7 +55,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 
 ### 🪟 Window, tray, and startup
 
-* **Installer (setup).** `OverHUD-Setup-1.1.3.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.3.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
+* **Installer (setup).** `OverHUD-Setup-1.1.4.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.4.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
 * **Tray and single instance.** After installation the app lives in the system tray with its own icon. The first launch opens the settings window; subsequent launches start directly in the tray, and running the exe again does not create a second instance — it wakes the already running window. The tray menu shows the active crosshair name and quick actions: hide/show overlay, next preset, open settings/hotkeys, exit.
 * **Modern interface.** Dark (“aurora”) and light (“porcelain”) themes with automatic switching of all elements. Cards with 16 px rounding, soft shadows, and a top highlight; smooth radial glow without banding; accent pill headings; chip buttons with hover and press feedback (10 px rounding); smooth sliders, toggles, and switches. The theme changes on the fly without restarting and without renderer crashes. Modal dialogs dim the background and block clicks from reaching the window underneath.
 * **Custom title bar and window controls.** The window is undecorated: the title bar with logo, name, and version is drawn in the active theme colors and looks the same in dark and light themes. The title bar can be dragged; double-click maximizes and restores the window; buttons minimize, maximize/restore, and hide the window to the tray; edges and corners resize the window (with a minimum size clamp), and dragging a maximized window cleanly restores it and keeps moving with the cursor.
@@ -86,13 +86,13 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 <a id="install"></a>
 ## 📦 Installation
 
-Run `OverHUD-Setup-1.1.3.exe`:
+Run `OverHUD-Setup-1.1.4.exe`:
 
 * the default installation folder is `%LOCALAPPDATA%\Programs\OverHUD`;
 * Start menu and desktop shortcuts are created;
 * an entry is written to the registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD`) for uninstalling via “Apps & features”;
 * `uninstall.exe` in the installation folder removes the app, shortcuts, and registry entry (settings in `%APPDATA%\crosshair-overlay` remain);
-* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.3.exe /S /R` relaunch OverHUD after installation.
+* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.4.exe /S /R` relaunch OverHUD after installation.
 
 On first launch the settings window opens; on later launches the app stays in the tray. You can open the window from the tray icon menu or by launching `overhud.exe` again.
 
@@ -102,7 +102,7 @@ On first launch the settings window opens; on later launches the app stays in th
 powershell -ExecutionPolicy Bypass -File .\build-setup.ps1
 ```
 
-The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.3.exe` (no portable build is produced).
+The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.4.exe` (no portable build is produced).
 
 ---
 
@@ -157,7 +157,7 @@ On the left is a live preview (the scale is chosen automatically, and the captio
 
 * Simple mode: shape chips (Cross / T-Cross / Dot / Ring / Art), length/thickness/gap sliders (in u), color (palette + picker), opacity 0–100 %, brightness 50–300 %, outline (color, thickness), center dot. When Art is selected, a 32×32 pixel-art editor appears next to it.
 * Image import (Art): **Import image** opens a picture (PNG, JPEG, WebP, BMP, TIFF) and turns it into a 32×32 pixel-art crosshair. **Remove background** flood-fills the plain background from the edges and makes it transparent. **Auto-scale** fits the artwork to a comfortable pixel size. The image is supersampled 4×4, keeps its aspect ratio, and takes the dominant foreground color.
-* Animation: a single **Animation** Off/On switch with two sliders — gap and duration. It is stored with the crosshair and works in the preview and on the overlay; clicking the preview tests the pulse. The overlay window is sized from the animated extent, so the pulse is never clipped (cross, T-cross, and ring animate; dot and pixel art stay still).
+* Animation: a single **Animation** Off/On switch with two sliders — gap and duration. It is stored with the crosshair and works in the preview and on the overlay; clicking the preview tests the pulse. The overlay window is sized from the animated extent, so the pulse is never clipped (cross, T-cross, and ring animate). For crosshairs that cannot animate (dot only, pixel art only) the whole Animation section is hidden — no heading and no “unavailable” note.
 * Extended mode: “Cross” section (thickness, gap, 4 arms with checkboxes and lengths, rounded caps, color), “Dot”, “Ring”, “Pixel art (raster)” (pixel size, color, 32×32 editor), “Position” (X/Y offset, rotation), outline.
 * Top bar: **Save to Library**, **Reset**, **Copy**.
 * Every change is sent to the overlay immediately and autosaved to `config.json` (including the active library preset), so work survives a crash or an unexpected exit; if the modified crosshair no longer matches the active preset, the “ACTIVE” mark is removed.

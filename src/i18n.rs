@@ -216,8 +216,6 @@ pub fn ru(en: &str) -> &str {
 
         // --- Animation ------------------------------------------------------
         "Animation" => "Анимация",
-        "Animation is available for crosshairs (cross, T-cross, ring). Dot-only and pixel art stay still."
-            => "Анимация доступна для прицелов (крест, Т-крест, кольцо). Точка и рисунок остаются неподвижными.",
         "Gap" => "Разлёт",
         "Duration" => "Длительность",
         "ms" => "мс",

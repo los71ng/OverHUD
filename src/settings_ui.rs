@@ -95,26 +95,6 @@ fn stable_upper_width(ctx: &egui::Context, en: &str, size: f32) -> f32 {
         .max(measure_text(ctx, &i18n::ru(en).to_uppercase(), size))
 }
 
-/// Small muted caption in front of a control on the same row (for example,
-/// "Shape" before the Cross / T-Cross chips). Its width is the same in both
-/// languages so the control does not move when the language changes.
-fn inline_caption(ui: &mut egui::Ui, key: &'static str, size: f32) {
-    let width = stable_text_width(ui.ctx(), key, size).ceil();
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, size + 8.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            // `allocate_ui_with_layout` shrinks to the content actually used;
-            // `set_min_width` keeps the full stable width reserved.
-            ui.set_min_width(width);
-            ui.add(
-                egui::Label::new(egui::RichText::new(t(key)).size(size).color(pal().muted))
-                    .wrap_mode(egui::TextWrapMode::Extend),
-            );
-        },
-    );
-}
-
 /// Small muted field caption placed above its control. Every caption starts
 /// on the content left line, and the control right below it does too.
 fn field_caption(ui: &mut egui::Ui, text: &str) {
@@ -4043,6 +4023,11 @@ impl SettingsApp {
             let settings_width = (ui.available_width() - preview_width - gap).max(0.0);
             let preview_height = 460.0;
 
+            // The two columns below sit next to each other with no automatic
+            // gap (the gap is added explicitly). The controls card must get
+            // the normal item spacing back, otherwise every chip, button and
+            // checkbox inside it would touch its neighbour.
+            let card_spacing_x = ui.spacing().item_spacing.x;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.allocate_ui_with_layout(
@@ -4057,6 +4042,7 @@ impl SettingsApp {
                     egui::vec2(settings_width, preview_height),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = card_spacing_x;
                         ui.set_min_size(egui::vec2(settings_width, preview_height));
                         self.designer_controls(ui, settings_width);
                     },
@@ -4275,8 +4261,13 @@ impl SettingsApp {
     }
 
     /// Crosshair animation: a single Off/On toggle with gap and duration.
+    /// For crosshairs that cannot animate (dot only, pixel art only, or no
+    /// vector cross/ring at all) the whole section is hidden: there is
+    /// nothing to configure, so no heading and no note are shown.
     fn controls_animation(&mut self, ui: &mut egui::Ui) {
-        let supported = self.crosshair.supports_animation();
+        if !self.crosshair.supports_animation() {
+            return;
+        }
         let mut toggle_clicked = false;
         ui.add_space(16.0);
         ui.horizontal(|ui| {
@@ -4296,34 +4287,19 @@ impl SettingsApp {
                     .strong()
                     .color(mix_color(pal().text, pal().muted, 0.30)),
             );
-            if supported {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if toggle_pill(ui, self.crosshair.animation.on_shot, t("Animation"))
-                        .clicked()
-                    {
-                        toggle_clicked = true;
-                    }
-                });
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if toggle_pill(ui, self.crosshair.animation.on_shot, t("Animation"))
+                    .clicked()
+                {
+                    toggle_clicked = true;
+                }
+            });
         });
         ui.add_space(5.0);
         if toggle_clicked {
             self.crosshair.animation.on_shot = !self.crosshair.animation.on_shot;
             self.anim = AnimRuntime::new();
             self.anim_last_time = None;
-        }
-        if !supported {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(t(
-                        "Animation is available for crosshairs (cross, T-cross, ring). Dot-only and pixel art stay still.",
-                    ))
-                    .small()
-                    .color(pal().muted_dim),
-                )
-                .wrap(),
-            );
-            return;
         }
         if self.crosshair.animation.on_shot {
             let anim = &mut self.crosshair.animation;
@@ -4428,22 +4404,18 @@ impl SettingsApp {
         }
         if let Some(cross) = &mut self.crosshair.cross {
             ui.add_space(2.0);
+            // Caption above the chips, like every other control in the card.
+            field_caption(ui, t("Shape"));
+            let mut shape = cross.shape;
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                inline_caption(ui, "Shape", 11.0);
-                let mut shape = cross.shape;
                 if chip_button_key(ui, "Cross", shape == CrossShape::Cross).clicked() {
                     shape = CrossShape::Cross;
                 }
                 if chip_button_key(ui, "T-Cross", shape == CrossShape::T).clicked() {
                     shape = CrossShape::T;
                 }
-                cross.shape = shape;
-            })
-            .response
-            .on_hover_text(t(
-                "Shape of the cross: Cross has four rays, T-Cross is a solid bar through the center with the stem pointing down.",
-            ));
+            });
+            cross.shape = shape;
             unit_slider(ui, t("Thickness"), &mut cross.thickness, 0.5..=20.0, precision);
             unit_slider(ui, t("Gap from center"), &mut cross.gap, 0.0..=100.0, precision);
             ui.add_space(6.0);
@@ -6912,6 +6884,9 @@ fn library_card(
         .inner_margin(egui::Margin::same(14.0))
         .show(ui, |ui| {
             ui.set_width((width - 28.0).max(120.0));
+            // Cards sit in a zero-spacing grid row; restore the normal spacing
+            // inside the card so its own rows are padded consistently.
+            ui.spacing_mut().item_spacing.x = ui.ctx().style().spacing.item_spacing.x;
             ui.vertical(|ui| {
                 // Crosshair preview with the same renderer as the overlay.
                 let preview_height = clamp_value(ui.available_width() * 0.42, 100.0, 136.0);

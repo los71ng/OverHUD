@@ -1,4 +1,4 @@
-﻿// OverHUD — installer (setup) and uninstaller.
+// OverHUD — installer (setup) and uninstaller.
 //
 // Built with the C# compiler included in .NET Framework 4.x (csc.exe),
 // which is available on any Windows 10/11. The application executable
@@ -32,15 +32,15 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("OverHUD installer")]
 [assembly: AssemblyProduct("OverHUD")]
 [assembly: AssemblyCompany("OverHUD")]
-[assembly: AssemblyVersion("1.1.3.0")]
-[assembly: AssemblyFileVersion("1.1.3.0")]
+[assembly: AssemblyVersion("1.1.4.0")]
+[assembly: AssemblyFileVersion("1.1.4.0")]
 
 static class Program
 {
     public const string AppName = "OverHUD";
     public const string AppExe = "overhud.exe";
     public const string UninstallExe = "uninstall.exe";
-    public const string Version = "1.1.3";
+    public const string Version = "1.1.4";
     public const string RegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD";
     public const string PayloadResource = "OverHUDPayload";
     public const string AppProcessName = "overhud";
