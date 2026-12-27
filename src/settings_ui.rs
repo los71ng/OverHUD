@@ -764,7 +764,7 @@ fn apply_simple_kind_to(
                 cfg.bottom = true;
                 cfg.left = true;
                 cfg.right = true;
-                cfg.len_bottom = cfg.len_bottom.max(12.0);
+                cfg.len_bottom = cfg.len_bottom.max(16.0);
                 cfg.len_left = cfg.len_left.max(16.0);
                 cfg.len_right = cfg.len_right.max(16.0);
             } else {
@@ -1731,6 +1731,44 @@ pub struct SettingsApp {
     window_drag: Option<WindowDragState>,
     /// Active window resizing by an edge/corner.
     window_resize: Option<WindowResizeState>,
+    /// Interface zoom factor chosen at startup (egui points per OS point).
+    zoom: f32,
+    /// Interactive crosshair position mode (Settings → Crosshair position).
+    position_mode: Option<PositionMode>,
+    /// Window rectangle (left, top, width, height in physical pixels) to
+    /// restore when leaving position mode.
+    window_rect_before_position: Option<(i32, i32, i32, i32)>,
+    /// Pending smooth wheel scroll for the active tab, in points.
+    scroll_pending: f32,
+}
+
+/// Size of the compact position bar in egui points (multiplied by the pixel
+/// ratio when the window is resized for position mode).
+const POSITION_BAR_WIDTH: f32 = 580.0;
+const POSITION_BAR_HEIGHT: f32 = 198.0;
+/// Normal minimum window size in layout points (before the interface zoom),
+/// restored after leaving position mode.
+const MIN_WINDOW_LAYOUT_WIDTH: f32 = 360.0;
+const MIN_WINDOW_LAYOUT_HEIGHT: f32 = 480.0;
+
+/// State of the interactive crosshair position mode.
+struct PositionMode {
+    /// Crosshair offset to restore when the user cancels.
+    prev_offset: (f32, f32),
+    /// Borderless Windowed flag to restore when the user cancels.
+    prev_borderless: bool,
+    /// Overlay visibility to restore when the user cancels.
+    prev_visible: bool,
+    /// Coordinate fields in screen pixels (origin: monitor top-left).
+    x: f32,
+    y: f32,
+    /// Monitor size in physical pixels and units per pixel.
+    screen_w: f32,
+    screen_h: f32,
+    scale: f32,
+    /// True while a coordinate field is being typed in or dragged, so the
+    /// live cursor does not overwrite the typed numbers.
+    editing: bool,
 }
 
 /// Hotkey field currently capturing a key press.
@@ -2101,6 +2139,10 @@ impl SettingsApp {
             main_hwnd: None,
             window_drag: None,
             window_resize: None,
+            zoom,
+            position_mode: None,
+            window_rect_before_position: None,
+            scroll_pending: 0.0,
         }
     }
 
@@ -2342,6 +2384,277 @@ impl SettingsApp {
         self.persist_config_notify(ctx);
     }
 
+    // -----------------------------------------------------------------------
+    // Crosshair position mode
+    // -----------------------------------------------------------------------
+
+    /// Enters position mode: the window shrinks into a compact always-on-top
+    /// bar at the top of the screen and the overlay crosshair follows the
+    /// mouse cursor. Nothing is saved until the user presses Save.
+    fn enter_position_mode(&mut self, ctx: &egui::Context) {
+        if self.position_mode.is_some() {
+            return;
+        }
+        let Some(info) = overlay::primary_screen_info() else {
+            self.notify(ctx, t("Could not read monitor information"));
+            return;
+        };
+        let scale = info.unit_scale;
+        let screen_w = info.width as f32;
+        let screen_h = info.height as f32;
+        let prev_offset = self.crosshair.offset;
+        let start_px = (prev_offset.0 * scale, prev_offset.1 * scale);
+        let mode = PositionMode {
+            prev_offset,
+            prev_borderless: self.config.borderless_windowed,
+            prev_visible: self.overlay_on,
+            x: screen_w / 2.0 + start_px.0,
+            y: screen_h / 2.0 + start_px.1,
+            screen_w,
+            screen_h,
+            scale,
+            editing: false,
+        };
+        if let Some(hwnd) = self.window_hwnd() {
+            if let Some(rect) = win32_window_rect(hwnd) {
+                self.window_rect_before_position =
+                    Some((rect.0, rect.1, rect.2 - rect.0, rect.3 - rect.1));
+            }
+        }
+        // Allow the window to become much smaller than the normal minimum;
+        // the position bar rectangle is applied from the next frame on.
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+            1.0, 1.0,
+        )));
+        self.position_mode = Some(mode);
+        // Show the overlay during positioning even if it was hidden before.
+        self.overlay_on = true;
+        self.crosshair.visible = true;
+        {
+            let mut shared = overlay::lock(&self.shared);
+            shared.crosshair.visible = true;
+            shared.positioning = true;
+            shared.position_px = start_px;
+            shared.position_pinned = false;
+            shared.position_bar = (0, 0, 0, 0);
+        }
+        let next = overlay::lock(&self.shared).clone();
+        if let Err(error) = self.tx.send(next) {
+            eprintln!("[ui] position mode: could not notify the overlay: {error}");
+        }
+        ctx.request_repaint();
+    }
+
+    /// Moves the window into the compact position bar at the top centre of
+    /// the work area while the rectangle does not match yet.
+    fn apply_position_bar_window(&self, ctx: &egui::Context, hwnd: windows::Win32::Foundation::HWND) {
+        if self.position_mode.is_none() {
+            return;
+        }
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let bar_w = (POSITION_BAR_WIDTH * ppp).round() as i32;
+        let bar_h = (POSITION_BAR_HEIGHT * ppp).round() as i32;
+        let (work_left, work_top, work_w, _) =
+            overlay::primary_work_area().unwrap_or((0, 0, bar_w, bar_h));
+        let left = work_left + ((work_w - bar_w) / 2).max(0);
+        let top = work_top + 10;
+        let wanted = (left, top, left + bar_w, top + bar_h);
+        if win32_window_rect(hwnd) != Some(wanted) {
+            win32_position_bar_rect(hwnd, wanted, true);
+        }
+    }
+
+    /// Leaves position mode: saves the placed position (and turns Borderless
+    /// Windowed off) or restores everything that was there before.
+    fn leave_position_mode(&mut self, ctx: &egui::Context, save: bool) {
+        let Some(mode) = self.position_mode.take() else {
+            return;
+        };
+        if save {
+            let off_x = ((mode.x - mode.screen_w / 2.0) / mode.scale * 100.0).round() / 100.0;
+            let off_y = ((mode.y - mode.screen_h / 2.0) / mode.scale * 100.0).round() / 100.0;
+            self.crosshair.offset = (off_x, off_y);
+            self.config.borderless_windowed = false;
+            self.overlay_on = true;
+        } else {
+            self.crosshair.offset = mode.prev_offset;
+            self.config.borderless_windowed = mode.prev_borderless;
+            self.overlay_on = mode.prev_visible;
+        }
+        {
+            let mut shared = overlay::lock(&self.shared);
+            shared.positioning = false;
+            shared.position_pinned = false;
+            shared.position_px = (0.0, 0.0);
+            shared.position_bar = (0, 0, 0, 0);
+        }
+        // Restore the window size, position and minimum size.
+        if let Some(hwnd) = self.window_hwnd() {
+            let rect = match self.window_rect_before_position.take() {
+                Some((left, top, width, height)) => (left, top, left + width, top + height),
+                None => (100, 60, 100 + 1211, 60 + 837),
+            };
+            win32_position_bar_rect(hwnd, rect, false);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+            MIN_WINDOW_LAYOUT_WIDTH * self.zoom,
+            MIN_WINDOW_LAYOUT_HEIGHT * self.zoom,
+        )));
+        self.push_overlay_settings();
+        if save {
+            self.autosave_config();
+            self.notify(
+                ctx,
+                tf(
+                    "Position saved: X {}, Y {} px",
+                    &[
+                        &format!("{}", mode.x.round() as i32),
+                        &format!("{}", mode.y.round() as i32),
+                    ],
+                ),
+            );
+        }
+        ctx.request_repaint();
+    }
+
+    /// Compact always-on-top bar shown while the crosshair is being placed.
+    fn position_mode_ui(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint_after(Duration::from_millis(33));
+        let live_px = overlay::lock(&self.shared).position_px;
+        // The cursor is over this bar: pin the crosshair at the last position.
+        let over_window = ctx.input(|input| input.pointer.hover_pos().is_some());
+        let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+        let mut reset = false;
+        let mut save = false;
+        let mut cancel = false;
+        let mut changed = false;
+        let mut pinned = over_window;
+        // A field that was being edited during the previous frame: Enter
+        // commits the typed number and must not leave position mode at once.
+        let was_editing = self
+            .position_mode
+            .as_ref()
+            .map(|mode| mode.editing)
+            .unwrap_or(false);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(pal().card_bg)
+                    .inner_margin(egui::Margin::symmetric(16.0, 12.0)),
+            )
+            .show(ctx, |ui| {
+                let Some(mode) = self.position_mode.as_mut() else {
+                    return;
+                };
+                if !mode.editing {
+                    mode.x = (mode.screen_w / 2.0 + live_px.0).clamp(0.0, mode.screen_w);
+                    mode.y = (mode.screen_h / 2.0 + live_px.1).clamp(0.0, mode.screen_h);
+                }
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(t("Crosshair position"))
+                            .strong()
+                            .size(15.0)
+                            .color(pal().text),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(tf(
+                                "Screen: {} × {} px",
+                                &[
+                                    &format!("{}", mode.screen_w.round() as i32),
+                                    &format!("{}", mode.screen_h.round() as i32),
+                                ],
+                            ))
+                            .small()
+                            .color(pal().muted),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(t(
+                            "Move the mouse to place the crosshair. Over this bar the crosshair stays still; you can also type exact X and Y coordinates in screen pixels.",
+                        ))
+                        .small()
+                        .color(pal().muted),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(t("X (px)")).small().color(pal().muted));
+                    let x_resp = ui.add(
+                        egui::DragValue::new(&mut mode.x)
+                            .range(0.0..=mode.screen_w)
+                            .speed(1.0)
+                            .max_decimals(0),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new(t("Y (px)")).small().color(pal().muted));
+                    let y_resp = ui.add(
+                        egui::DragValue::new(&mut mode.y)
+                            .range(0.0..=mode.screen_h)
+                            .speed(1.0)
+                            .max_decimals(0),
+                    );
+                    let editing_now = x_resp.has_focus()
+                        || y_resp.has_focus()
+                        || x_resp.dragged()
+                        || y_resp.dragged()
+                        || x_resp.is_pointer_button_down_on()
+                        || y_resp.is_pointer_button_down_on();
+                    if x_resp.changed() || y_resp.changed() {
+                        changed = true;
+                    }
+                    if editing_now {
+                        pinned = true;
+                    }
+                    mode.editing = editing_now;
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if accent_button_sized(ui, t("Save"), 120.0, 12.5).clicked() {
+                        save = true;
+                    }
+                    if ghost_button_sized(ui, t("Reset"), 104.0, 12.5).clicked() {
+                        reset = true;
+                    }
+                    if ghost_button_sized(ui, t("Cancel"), 104.0, 12.5).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        let editing = self
+            .position_mode
+            .as_ref()
+            .map(|mode| mode.editing)
+            .unwrap_or(false);
+        if let Some(mode) = self.position_mode.as_mut() {
+            if reset {
+                mode.x = mode.screen_w / 2.0;
+                mode.y = mode.screen_h / 2.0;
+                mode.editing = false;
+                changed = true;
+            }
+            let mut shared = overlay::lock(&self.shared);
+            if changed {
+                shared.position_px = (
+                    mode.x - mode.screen_w / 2.0,
+                    mode.y - mode.screen_h / 2.0,
+                );
+            }
+            shared.position_pinned = pinned;
+        }
+        if cancel || (escape && !editing && !was_editing) {
+            self.leave_position_mode(ctx, false);
+        } else if save || (enter && !editing && !was_editing) {
+            self.leave_position_mode(ctx, true);
+        }
+    }
+
     /// Handles a key press while capturing a hotkey.
     fn handle_hotkey_capture(&mut self, ctx: &egui::Context) {
         let Some(field) = self.hotkey_capture else {
@@ -2471,6 +2784,15 @@ impl SettingsApp {
             .map(|saved| saved.crosshair.sanitized())
             .collect();
         let rev = overlay::lock(&self.shared).rev;
+        let (positioning, position_px, position_pinned, position_bar) = {
+            let shared = overlay::lock(&self.shared);
+            (
+                shared.positioning,
+                shared.position_px,
+                shared.position_pinned,
+                shared.position_bar,
+            )
+        };
         OverlaySettings {
             crosshair: self.crosshair,
             borderless_windowed: self.config.borderless_windowed,
@@ -2478,6 +2800,10 @@ impl SettingsApp {
             presets,
             active_preset: self.active_preset,
             rev,
+            positioning,
+            position_px,
+            position_pinned,
+            position_bar,
         }
     }
 
@@ -3444,6 +3770,10 @@ impl SettingsApp {
             });
 
         if let Some(view) = next_view {
+            if self.view != view {
+                // Do not carry a pending smooth scroll over to another tab.
+                self.scroll_pending = 0.0;
+            }
             self.view = view;
         }
     }
@@ -4197,22 +4527,33 @@ impl SettingsApp {
                 let title_width = measure_text(ui.ctx(), title, 16.0) + 8.0;
                 // Keep the mode switch visible even on narrow cards.
                 if title_width + chips_width + 12.0 <= ui.available_width() {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(title)
-                                .strong()
-                                .size(16.0)
-                                .color(pal().text),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            for (mode, key) in chips {
-                                let selected = self.designer_mode == mode;
-                                if chip_button_key(ui, key, selected).clicked() && !selected {
-                                    self.designer_mode = mode;
-                                }
-                            }
-                        });
-                    });
+                    // Fixed-height row: the title and the 30 px mode chips share
+                    // one vertical centre line.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 30.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                egui::RichText::new(title)
+                                    .strong()
+                                    .size(16.0)
+                                    .color(pal().text),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    for (mode, key) in chips {
+                                        let selected = self.designer_mode == mode;
+                                        if chip_button_key(ui, key, selected).clicked()
+                                            && !selected
+                                        {
+                                            self.designer_mode = mode;
+                                        }
+                                    }
+                                },
+                            );
+                        },
+                    );
                 } else {
                     ui.label(
                         egui::RichText::new(title)
@@ -4270,31 +4611,37 @@ impl SettingsApp {
         }
         let mut toggle_clicked = false;
         ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            // The bullet lives in the card padding so the heading text starts
-            // on the same left line as every caption and control below it.
-            let (marker, _) =
-                ui.allocate_exact_size(egui::vec2(0.0, 15.0), egui::Sense::hover());
-            ui.painter().circle_filled(
-                egui::pos2(marker.left() - 10.0, marker.center().y),
-                2.6,
-                pal().accent,
-            );
-            ui.label(
-                egui::RichText::new(t("Animation").to_uppercase())
-                    .size(9.5)
-                    .strong()
-                    .color(mix_color(pal().text, pal().muted, 0.30)),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if toggle_pill(ui, self.crosshair.animation.on_shot, t("Animation"))
-                    .clicked()
-                {
-                    toggle_clicked = true;
-                }
-            });
-        });
+        // Fixed-height row: the heading, its bullet and the 30 px toggle all
+        // share the same vertical centre line.
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 30.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // The bullet lives in the card padding so the heading text
+                // starts on the same left line as every caption below it.
+                let (marker, _) =
+                    ui.allocate_exact_size(egui::vec2(0.0, 16.0), egui::Sense::hover());
+                ui.painter().circle_filled(
+                    egui::pos2(marker.left() - 10.0, marker.center().y),
+                    2.6,
+                    pal().accent,
+                );
+                ui.label(
+                    egui::RichText::new(t("Animation").to_uppercase())
+                        .size(9.5)
+                        .strong()
+                        .color(mix_color(pal().text, pal().muted, 0.30)),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if toggle_pill(ui, self.crosshair.animation.on_shot, t("Animation"))
+                        .clicked()
+                    {
+                        toggle_clicked = true;
+                    }
+                });
+            },
+        );
         ui.add_space(5.0);
         if toggle_clicked {
             self.crosshair.animation.on_shot = !self.crosshair.animation.on_shot;
@@ -4348,11 +4695,15 @@ impl SettingsApp {
         match simple_kind_of(&self.crosshair) {
             SimpleKind::Cross | SimpleKind::TCross => {
                 if let Some(cross) = &mut self.crosshair.cross {
-                    let mut length = (cross.len_top
-                        + cross.len_bottom
-                        + cross.len_left
-                        + cross.len_right)
-                        / 4.0;
+                    // For the T-cross "Ray length" is the length of the bar
+                    // arms; the stem hangs down to the same reach (gap + arm),
+                    // so the T stays balanced while the slider moves.
+                    let mut length = if cross.shape == CrossShape::T {
+                        (cross.len_left + cross.len_right) / 2.0
+                    } else {
+                        (cross.len_top + cross.len_bottom + cross.len_left + cross.len_right)
+                            / 4.0
+                    };
                     if unit_slider(ui, t("Ray length"), &mut length, 0.0..=300.0, precision) {
                         cross.len_top = length;
                         cross.len_bottom = length;
@@ -4931,6 +5282,7 @@ impl SettingsApp {
         ui.add_space(14.0);
 
         let mut borderless_clicked = false;
+        let mut position_clicked = false;
         let mut reset_clicked = false;
         let mut theme_clicked: Option<Theme> = None;
         let mut language_clicked: Option<Language> = None;
@@ -5030,6 +5382,38 @@ impl SettingsApp {
                 )
                 .wrap(),
             );
+        });
+
+        // --- Crosshair position --------------------------------------------
+        settings_card(ui, t("Crosshair position"), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(t(
+                        "Place the crosshair anywhere on the screen. Position mode shrinks this window into a small bar at the top: move the mouse to move the crosshair, or type exact X and Y coordinates in screen pixels, then press Save. Reset returns the crosshair to the screen centre.",
+                    ))
+                    .small()
+                    .color(pal().muted),
+                )
+                .wrap(),
+            );
+            if self.config.borderless_windowed {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(t(
+                            "Borderless Windowed mode keeps the crosshair in the centre. Saving a position turns Borderless Windowed mode off.",
+                        ))
+                        .small()
+                        .color(pal().muted_dim),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(8.0);
+            let position_w = stable_text_width(ui.ctx(), "Change position", 12.5) + 36.0;
+            if ghost_button(ui, t("Change position"), position_w).clicked() {
+                position_clicked = true;
+            }
         });
 
         // --- Appearance: theme and language --------------------------------
@@ -5469,6 +5853,9 @@ impl SettingsApp {
         if let Some(language) = language_clicked {
             self.apply_language(ui.ctx(), language);
         }
+        if position_clicked {
+            self.enter_position_mode(ui.ctx());
+        }
         if let Some(field) = capture_clicked {
             self.hotkey_capture = Some(field);
             ui.ctx().request_repaint();
@@ -5897,6 +6284,49 @@ impl eframe::App for SettingsApp {
             configure_style(ctx);
         }
 
+        // Position mode: the window is a compact always-on-top bar at the top
+        // of the screen and the overlay crosshair follows the mouse cursor.
+        if self.position_mode.is_some() {
+            if ctx.input(|input| input.viewport().close_requested()) && !self.exiting {
+                // Alt+F4 / close during position mode cancels it; the normal
+                // close handling below then hides the window to the tray.
+                self.leave_position_mode(ctx, false);
+            } else {
+                if let Some(hwnd) = self.window_hwnd() {
+                    self.apply_position_bar_window(ctx, hwnd);
+                    // Let the overlay know where the bar is, so the crosshair
+                    // is pinned as soon as the cursor reaches the bar.
+                    if let Some(rect) = win32_window_rect(hwnd) {
+                        overlay::lock(&self.shared).position_bar = rect;
+                    }
+                }
+                self.position_mode_ui(ctx);
+                self.draw_toast(ctx);
+                return;
+            }
+        }
+
+        // Mouse wheel: the active tab scrolls from anywhere in the window
+        // (rail, top bar, over the cards). The raw wheel delta is taken here
+        // and egui's own scroll queue is cleared, so the ScrollArea does not
+        // scroll a second time. The pending amount is applied smoothly below.
+        // This does not depend on hover state or on egui's scroll smoothing,
+        // which could stall after focus changes (Alt+Tab and back).
+        let modal_open = self.save_dialog_open
+            || self.copy_fallback.is_some()
+            || self.import_dialog_open;
+        let (wheel_y, frame_dt) = ctx.input(|input| (input.raw_scroll_delta.y, input.stable_dt));
+        ctx.input_mut(|input| {
+            input.raw_scroll_delta = egui::Vec2::ZERO;
+            input.smooth_scroll_delta = egui::Vec2::ZERO;
+        });
+        if modal_open {
+            self.scroll_pending = 0.0;
+        } else if wheel_y != 0.0 {
+            self.scroll_pending = (self.scroll_pending + wheel_y).clamp(-4000.0, 4000.0);
+            ctx.request_repaint();
+        }
+
         // Take the update check result and changes from the overlay
         // (hotkeys: preset cycling, nudging).
         self.poll_update(ctx);
@@ -5971,36 +6401,41 @@ impl eframe::App for SettingsApp {
                         ui.add_space(22.0);
                     });
 
-                // The mouse wheel should scroll the active tab even if
-                // the cursor is not over the scroll area itself (sidebar,
-                // top bar) or if ScrollArea did not consume the delta.
-                // Built-in scrolling runs first; apply whatever remains
-                // to the area's state ourselves.
-                let modal_open = self.save_dialog_open
-                    || self.copy_fallback.is_some()
-                    || self.import_dialog_open;
-                let leftover = if modal_open {
-                    egui::Vec2::ZERO
-                } else {
-                    ctx.input(|i| i.smooth_scroll_delta)
-                };
-                if leftover != egui::Vec2::ZERO {
+                // Apply the pending wheel scroll smoothly to the active tab.
+                if self.scroll_pending != 0.0 && !modal_open {
                     let max_offset = (out.content_size.y - out.inner_rect.height()).max(0.0);
-                    if leftover.y != 0.0 && max_offset > 0.0 {
-                        if let Some(mut state) =
-                            egui::scroll_area::State::load(ctx, scroll_area_id)
+                    if let Some(mut state) = egui::scroll_area::State::load(ctx, scroll_area_id) {
+                        // Exponential approach (≈45 ms half-life), at least 15 %
+                        // per frame; small remainders are applied at once.
+                        let dt = frame_dt.clamp(0.001, 0.1);
+                        let factor = (1.0 - 0.5_f32.powf(dt / 0.045)).clamp(0.15, 1.0);
+                        let mut step = self.scroll_pending * factor;
+                        if self.scroll_pending.abs() < 1.0
+                            || (step - self.scroll_pending).abs() < 0.5
                         {
-                            let offset = (state.offset.y - leftover.y).clamp(0.0, max_offset);
-                            if (offset - state.offset.y).abs() > f32::EPSILON {
-                                state.offset.y = offset;
-                                state.store(ctx, scroll_area_id);
-                                ctx.request_repaint();
-                            }
+                            step = self.scroll_pending;
                         }
+                        let before = state.offset.y;
+                        let target = (before - step).clamp(0.0, max_offset);
+                        state.offset.y = target;
+                        if (target - before).abs() > f32::EPSILON {
+                            state.store(ctx, scroll_area_id);
+                        }
+                        self.scroll_pending -= before - target;
+                        // Drop what cannot be applied: the end of the tab is reached.
+                        if (target <= 0.0 && self.scroll_pending < 0.0)
+                            || (target >= max_offset && self.scroll_pending > 0.0)
+                        {
+                            self.scroll_pending = 0.0;
+                        }
+                        if self.scroll_pending.abs() > 0.25 {
+                            ctx.request_repaint();
+                        } else {
+                            self.scroll_pending = 0.0;
+                        }
+                    } else {
+                        self.scroll_pending = 0.0;
                     }
-                    ctx.input_mut(|input| {
-                        input.smooth_scroll_delta = egui::Vec2::ZERO;
-                    });
                 }
             });
 
@@ -7438,6 +7873,28 @@ fn win32_set_window_rect(hwnd: windows::Win32::Foundation::HWND, rect: (i32, i32
     }
 }
 
+/// Places the window at `rect` (left, top, right, bottom in physical pixels),
+/// shows it and puts it on top of other windows (or back to normal Z-order).
+/// Used by the compact position bar.
+fn win32_position_bar_rect(hwnd: windows::Win32::Foundation::HWND, rect: (i32, i32, i32, i32), topmost: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    };
+    let (left, top, right, bottom) = rect;
+    let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            after,
+            left,
+            top,
+            (right - left).max(1),
+            (bottom - top).max(1),
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
 #[cfg(windows)]
 fn hwnd_from_frame(frame: &eframe::Frame) -> Option<windows::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -7595,6 +8052,10 @@ fn configure_style(ctx: &egui::Context) {
     };
 
     style.visuals = visuals;
+    // Interface text (titles, captions, hints, values) is not selectable and
+    // cannot be copied by accident: only real input fields (dialogs, numeric
+    // editors) accept selection and the clipboard shortcuts.
+    style.interaction.selectable_labels = false;
     style.spacing.item_spacing = egui::vec2(9.0, 8.0);
     style.spacing.button_padding = egui::vec2(14.0, 7.0);
     style.spacing.slider_width = 200.0;

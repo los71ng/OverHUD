@@ -190,10 +190,12 @@ impl CrossCfg {
         } else {
             0.0
         };
-        // Old presets stored a very short stem (3 u). Do not let
-        // the "T" turn into a dot: the stem is almost half the bar length.
-        let bar = sane(self.len_left).max(sane(self.len_right));
-        raw.max(bar * 0.85)
+        // The stem reaches from the centre down to the same distance as the
+        // horizontal bar (the gap plus the longer arm), so the "T" is balanced
+        // instead of having a stubby tail. Old presets with a tiny stem are
+        // repaired the same way, without migrating user files.
+        let bar_reach = sane(self.gap) + sane(self.len_left).max(sane(self.len_right));
+        raw.max(bar_reach)
     }
 }
 
@@ -630,12 +632,11 @@ impl Crosshair {
     /// layer sizes, `rot_extra` is added to rotation, and `opacity_mul`
     /// reduces opacity.
     ///
-    /// Only crosshairs with a visible cross or ring are animated: dot,
-    /// pixel art, and offset do not move with the pulse, so it does not distract
-    /// the player.
+    /// A regular cross (not the T shape) or a ring animates on shot. The
+    /// T-cross, dot, pixel art and offset stay still.
     pub fn supports_animation(&self) -> bool {
         if let Some(cross) = &self.cross {
-            if cross.thickness > 0.0 {
+            if cross.shape == CrossShape::Cross && cross.thickness > 0.0 {
                 return true;
             }
         }
@@ -660,12 +661,15 @@ impl Crosshair {
             out.opacity = ((out.opacity as f32) * mul).round().clamp(0.0, 255.0) as u8;
         }
         if let Some(cross) = &mut out.cross {
-            cross.thickness *= scale;
-            cross.gap = cross.gap * scale + sane(pose.gap_extra);
-            cross.len_top *= scale;
-            cross.len_bottom *= scale;
-            cross.len_left *= scale;
-            cross.len_right *= scale;
+            // The T-cross never animates; only a regular cross pulses.
+            if cross.shape == CrossShape::Cross {
+                cross.thickness *= scale;
+                cross.gap = cross.gap * scale + sane(pose.gap_extra);
+                cross.len_top *= scale;
+                cross.len_bottom *= scale;
+                cross.len_left *= scale;
+                cross.len_right *= scale;
+            }
         }
         if let Some(ring) = &mut out.ring {
             ring.radius *= scale;
@@ -1767,10 +1771,13 @@ mod tests {
         assert_eq!(alpha(36, 50), 255);
         assert_eq!(alpha(63, 49), 255);
         // The stem goes down from the bar — the crosshair looks like "T".
+        // It is balanced: the stem reaches as far down (gap 4 + arm 12 = 16)
+        // as the bar reaches sideways.
         assert_eq!(alpha(50, 51), 255);
         assert_eq!(alpha(50, 56), 255);
-        assert!(alpha(50, 60) < 255);
-        assert_eq!(alpha(50, 61), 0);
+        assert_eq!(alpha(50, 62), 255);
+        assert_eq!(alpha(50, 65), 255);
+        assert_eq!(alpha(50, 66), 0);
         // There is no arm above: not an upside-down "⊥".
         assert_eq!(alpha(50, 44), 0);
         assert_eq!(alpha(50, 37), 0);
@@ -1779,7 +1786,8 @@ mod tests {
     #[test]
     fn t_shape_old_top_only_preset_also_draws_stem_down() {
         // Old presets stored the stem in the top arm. It must
-        // be drawn downward so the "T" is not upside-down.
+        // be drawn downward so the "T" is not upside-down, and it gets the
+        // same balanced length as a new preset.
         let mut c = Crosshair::default();
         c.outline = false;
         if let Some(cross) = &mut c.cross {
@@ -1797,6 +1805,8 @@ mod tests {
         c.draw_at(&mut pm, 50.0, 50.0, 1.0);
         let alpha = |x: usize, y: usize| pm.data()[(y * 100 + x) * 4 + 3];
         assert_eq!(alpha(50, 56), 255);
+        assert_eq!(alpha(50, 64), 255);
+        assert_eq!(alpha(50, 66), 0);
         assert_eq!(alpha(50, 44), 0);
     }
 
@@ -1854,65 +1864,85 @@ mod tests {
     }
 
     #[test]
-    fn t_shape_animates_gap_and_extent() {
+    fn t_cross_is_not_animated_and_has_balanced_stem() {
         let mut c = Crosshair::default();
+        c.outline = false;
         c.cross = Some(CrossCfg {
             shape: CrossShape::T,
-            top: true,
-            bottom: false,
+            top: false,
+            bottom: true,
             left: true,
             right: true,
-            len_top: 20.0,
-            len_left: 20.0,
-            len_right: 5.0,
-            gap: 2.0,
+            len_top: 0.0,
+            len_bottom: 12.0,
+            len_left: 16.0,
+            len_right: 16.0,
+            gap: 3.0,
             thickness: 2.0,
             ..CrossCfg::default()
         });
-        c.outline = false;
         c.animation = AnimCfg {
             on_shot: true,
-            shot_gap: 3.0,
-            ..AnimCfg::default()
+            shot_gap: 6.0,
+            shot_ms: 140.0,
         };
-        assert!(c.supports_animation());
-        assert!((c.extent_units() - 22.0).abs() < 1e-4);
-        // T-cross reacts to the shot pulse just like a normal cross.
-        assert!((c.extent_units_with_animation() - 25.0).abs() < 1e-4);
+        // T-cross never animates: no shot pulse and no animated extent.
+        assert!(!c.supports_animation());
+        assert!((c.extent_units_with_animation() - c.extent_units()).abs() < 1e-4);
+        // Stem = gap + arm = 19 -> the T is balanced and the extent covers it.
+        assert!((c.extent_units() - 19.0).abs() < 1e-4, "extent {}", c.extent_units());
+        let before = c.cross.expect("cross");
         let posed = c
             .posed(AnimPose {
-                gap_extra: 3.0,
+                gap_extra: 6.0,
                 scale: 0.5,
-                rot_extra: 0.0,
+                rot_extra: 10.0,
                 opacity_mul: 1.0,
             })
             .cross
-            .unwrap();
-        assert!((posed.gap - 4.0).abs() < 1e-4);
-        assert!((posed.len_left - 10.0).abs() < 1e-4);
-        assert!((posed.len_top - 10.0).abs() < 1e-4);
-        assert!((posed.thickness - 1.0).abs() < 1e-4);
+            .expect("cross");
+        assert_eq!(posed.gap, before.gap);
+        assert_eq!(posed.thickness, before.thickness);
+        assert_eq!(posed.len_top, before.len_top);
+        assert_eq!(posed.len_bottom, before.len_bottom);
+        assert_eq!(posed.len_left, before.len_left);
+        assert_eq!(posed.len_right, before.len_right);
+
+        // A ring layer still animates; the T-cross stays still next to it.
+        let mut with_ring = c;
+        with_ring.ring = Some(RingCfg::default());
+        assert!(with_ring.supports_animation());
+        let posed = with_ring.posed(AnimPose {
+            gap_extra: 6.0,
+            scale: 1.0,
+            rot_extra: 0.0,
+            opacity_mul: 1.0,
+        });
+        assert!((posed.cross.expect("cross").gap - 3.0).abs() < 1e-4);
+        assert!((posed.ring.expect("ring").radius - (RingCfg::default().radius + 6.0)).abs() < 1e-4);
     }
 
-    /// Horizontal bounding box (left, right pixel columns with any visible pixel)
-    /// of the drawn crosshair inside `pixmap`.
-    fn drawn_columns(pixmap: &Pixmap) -> (usize, usize) {
+    /// Bounding box (left, right, top, bottom pixel indices) of all visible
+    /// pixels of a drawn crosshair.
+    fn drawn_bounds(pixmap: &Pixmap) -> (usize, usize, usize, usize) {
         let width = pixmap.width() as usize;
-        let mut left = usize::MAX;
-        let mut right = 0usize;
+        let (mut left, mut right, mut top, mut bottom) = (usize::MAX, 0usize, usize::MAX, 0usize);
         for (index, pixel) in pixmap.data().chunks_exact(4).enumerate() {
             if pixel[3] > 0 {
                 let x = index % width;
+                let y = index / width;
                 left = left.min(x);
                 right = right.max(x);
+                top = top.min(y);
+                bottom = bottom.max(y);
             }
         }
         assert!(left != usize::MAX, "nothing was drawn");
-        (left, right)
+        (left, right, top, bottom)
     }
 
     #[test]
-    fn t_shape_pulse_renders_wider_bar_and_stays_inside_animated_extent() {
+    fn t_cross_renders_balanced_stem_and_stays_inside_extent() {
         let mut c = Crosshair::default();
         c.dot = None;
         c.outline = true;
@@ -1932,63 +1962,35 @@ mod tests {
             color: [255, 255, 255, 255],
             ..CrossCfg::default()
         });
-        let shot_gap = 6.0;
         c.animation = AnimCfg {
             on_shot: true,
-            shot_gap,
+            shot_gap: 6.0,
             shot_ms: 140.0,
         };
-
-        let rest_extent = c.extent_units();
-        let animated_extent = c.extent_units_with_animation();
-        assert!(
-            (animated_extent - (rest_extent + shot_gap)).abs() < 1e-4,
-            "rest {rest_extent}, animated {animated_extent}"
-        );
-
-        // Animation disabled: the extent ignores the pulse gap.
-        let mut off = c;
-        off.animation.on_shot = false;
-        assert!((off.extent_units_with_animation() - rest_extent).abs() < 1e-4);
-
-        let posed = c.posed(AnimPose {
-            gap_extra: shot_gap,
-            scale: 1.0,
-            rot_extra: 0.0,
-            opacity_mul: 1.0,
-        });
-        let posed_cross = posed.cross.expect("cross");
-        assert!((posed_cross.gap - 9.0).abs() < 1e-4);
-        // The stem stays below the bar and is not scaled by the pulse.
-        assert!((posed_cross.len_bottom - 12.0).abs() < 1e-4);
+        assert!(!c.supports_animation());
+        let extent = c.extent_units_with_animation();
+        assert!((extent - c.extent_units()).abs() < 1e-4);
 
         let scale = 4.0_f32;
-        let half = (animated_extent * scale).ceil() as usize + 10;
+        let half = (extent * scale).ceil() as usize + 10;
         let side = (half * 2) as u32;
-        let mut rest_pm = Pixmap::new(side, side).expect("pixmap");
-        c.draw_at(&mut rest_pm, half as f32, half as f32, scale);
-        let mut pulsed_pm = Pixmap::new(side, side).expect("pixmap");
-        posed.draw_at(&mut pulsed_pm, half as f32, half as f32, scale);
-
-        let (rest_left, rest_right) = drawn_columns(&rest_pm);
-        let (pulse_left, pulse_right) = drawn_columns(&pulsed_pm);
-        let grown_left = rest_left - pulse_left;
-        let grown_right = pulse_right - rest_right;
-        let expected = shot_gap * scale;
-        assert!(
-            (grown_left as f32 - expected).abs() <= 3.0
-                && (grown_right as f32 - expected).abs() <= 3.0,
-            "pulse must widen the T bar by ~{expected}px per side: left {grown_left}, right {grown_right}"
-        );
-
-        // Everything drawn during the pulse stays inside the animated extent
-        // (the overlay sizes its window from it, so nothing is clipped).
-        let reach = animated_extent * scale;
+        let mut pm = Pixmap::new(side, side).expect("pixmap");
+        c.draw_at(&mut pm, half as f32, half as f32, scale);
+        let (left, right, top, bottom) = drawn_bounds(&pm);
         let center = half as f32;
-        assert!(
-            (pulse_left as f32) >= center - reach - 2.0 && (pulse_right as f32) <= center + reach + 2.0,
-            "pulse columns {pulse_left}..={pulse_right} exceed reach {reach}"
-        );
+        let reach_x = (right as f32 - center).max(center - left as f32);
+        let reach_down = bottom as f32 - center;
+        let reach_up = center - top as f32;
+
+        // Stem reaches down about as far as the bar reaches sideways
+        // (gap 3 + arm 16 = 19 units).
+        assert!(reach_down >= 19.0 * scale - 3.0, "stem reach {reach_down}");
+        assert!(reach_down <= 19.5 * scale + 2.0, "stem reach {reach_down}");
+        // No arm above the bar: only half the thickness plus the outline.
+        assert!(reach_up <= 1.5 * scale + 3.0, "arm above: {reach_up}");
+        // Everything stays inside the extent (the overlay window is sized from it).
+        let limit = extent * scale + 2.0;
+        assert!(reach_x <= limit && reach_down <= limit, "x {reach_x}, down {reach_down}, limit {limit}");
     }
 
     #[test]
@@ -2008,8 +2010,17 @@ mod tests {
         cross.cross.as_mut().unwrap().shape = CrossShape::Cross;
         assert!(cross.supports_animation());
 
+        // The T-cross never animates.
         let mut t_cross = Crosshair::default();
         t_cross.cross.as_mut().unwrap().shape = CrossShape::T;
-        assert!(t_cross.supports_animation());
+        assert!(!t_cross.supports_animation());
+
+        // A ring alone animates.
+        let mut ring = Crosshair::default();
+        ring.cross = None;
+        ring.dot = None;
+        ring.art = None;
+        ring.ring = Some(RingCfg::default());
+        assert!(ring.supports_animation());
     }
 }

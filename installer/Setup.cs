@@ -32,15 +32,15 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("OverHUD installer")]
 [assembly: AssemblyProduct("OverHUD")]
 [assembly: AssemblyCompany("OverHUD")]
-[assembly: AssemblyVersion("1.1.4.0")]
-[assembly: AssemblyFileVersion("1.1.4.0")]
+[assembly: AssemblyVersion("1.1.5.0")]
+[assembly: AssemblyFileVersion("1.1.5.0")]
 
 static class Program
 {
     public const string AppName = "OverHUD";
     public const string AppExe = "overhud.exe";
     public const string UninstallExe = "uninstall.exe";
-    public const string Version = "1.1.4";
+    public const string Version = "1.1.5";
     public const string RegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD";
     public const string PayloadResource = "OverHUDPayload";
     public const string AppProcessName = "overhud";

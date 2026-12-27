@@ -12,7 +12,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0a84ff?style=flat-square&logo=windows&logoColor=white)](#)
 [![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust&logoColor=white)](#)
 [![egui](https://img.shields.io/badge/egui-0.29-ff5c7a?style=flat-square)](#)
-[![Version](https://img.shields.io/badge/version-1.1.4-00b894?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-1.1.5-00b894?style=flat-square)](#)
 
 <a href="#features">Features</a> ·
 <a href="#screenshots">Screenshots</a> ·
@@ -40,8 +40,10 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 * **Not pixels, but arbitrary units (u).** 1 u = 1 px on a screen 1080 px tall; at 1440p that is 1.33 px, at 4K — 2 px, at 720p — 0.67 px. The crosshair scales proportionally to screen height and looks the same at every resolution.
 * **High-quality rendering.** Vector rendering with tiny-skia, anti-aliasing, and supersampling up to 3×3 samples per pixel — arms stay smooth even at fractional scales (1366×768 → 0.711 u/px) and at 720p.
 * **Live WYSIWYG editor.** The preview in Designer and library cards is drawn with the same code (`Crosshair::draw_at`) as the overlay: color, brightness, gap, arms, and opacity match the screen, and every change is applied to the overlay immediately.
-* **T-cross.** A horizontal bar through the center with a stem going down — like the letter “T”, not an upside-down “⊥”; it looks the same in the preview and the overlay.
-* **Crosshair animation.** Designer has a single **Animation** Off/On toggle: a smooth gap pulse on shot (global mouse hook); `on_shot`, `shot_gap`, and `shot_ms` are stored in the preset and work in both the preview and the overlay (for cross, T-cross, and ring; dot and art stay static). Clicking the preview tests the pulse.
+* **T-cross.** A horizontal bar through the center with a stem going down — like the letter “T”, not an upside-down “⊥”; the stem is balanced (it reaches down as far as the bar reaches sideways), and it looks the same in the preview, the library and the overlay.
+* **Crosshair animation.** Designer has a single **Animation** Off/On toggle: a smooth gap pulse on shot (global mouse hook); `on_shot`, `shot_gap`, and `shot_ms` are stored in the preset and work in both the preview and the overlay. A regular cross and a ring animate; the T-cross, dot and pixel art stay static. For crosshairs that cannot animate (T-cross, dot, pixel art) the whole Animation section is hidden. Clicking the preview tests the pulse.
+* **Crosshair position mode.** Settings → **Crosshair position** → **Change position** shrinks the window into a small always-on-top bar at the top of the screen and lets you place the crosshair anywhere: it follows the mouse cursor over the desktop, and when the cursor is over the bar it stays put so you can type exact **X / Y** coordinates in screen pixels (the fields show the monitor resolution, e.g. 1600 × 900). **Save** stores the position with the current crosshair, **Reset** returns it to the screen centre, **Cancel** (or Esc) restores everything. Saving a position turns Borderless Windowed mode off, because that mode always keeps the crosshair centred.
+* **Clean, non-selectable interface text.** Titles, captions, hints and values are labels, not text fields: they cannot be selected or copied by accident. Only real input fields (dialogs, coordinate fields) accept selection.
 * **Crosshair drawing and image import.** Built-in 32×32 pixel-art editor: brush, eraser (RMB to erase), symmetry on both axes, “Mirror”, “Clear”. **Import image** opens a picture (PNG, JPEG, WebP, BMP, TIFF) and converts it into a 32×32 pixel-art crosshair; **Remove background** makes a plain background transparent, and **Auto-scale** fits the artwork to a comfortable size. The drawing is stored in the preset and is not lost when switching shapes.
 * **Runs on any hardware.** The overlay is drawn through GDI (CPU) and does not depend on the graphics card. In Settings you can pick the settings-window renderer — **DX12** (default), **Vulkan**, or **OpenGL** — and apply it with a restart; if the chosen renderer is unavailable, OverHUD automatically falls back to OpenGL (glow). The build is plain x86-64 with no CPU-specific instructions.
 
@@ -55,7 +57,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 
 ### 🪟 Window, tray, and startup
 
-* **Installer (setup).** `OverHUD-Setup-1.1.4.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.4.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
+* **Installer (setup).** `OverHUD-Setup-1.1.5.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.5.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
 * **Tray and single instance.** After installation the app lives in the system tray with its own icon. The first launch opens the settings window; subsequent launches start directly in the tray, and running the exe again does not create a second instance — it wakes the already running window. The tray menu shows the active crosshair name and quick actions: hide/show overlay, next preset, open settings/hotkeys, exit.
 * **Modern interface.** Dark (“aurora”) and light (“porcelain”) themes with automatic switching of all elements. Cards with 16 px rounding, soft shadows, and a top highlight; smooth radial glow without banding; accent pill headings; chip buttons with hover and press feedback (10 px rounding); smooth sliders, toggles, and switches. The theme changes on the fly without restarting and without renderer crashes. Modal dialogs dim the background and block clicks from reaching the window underneath.
 * **Custom title bar and window controls.** The window is undecorated: the title bar with logo, name, and version is drawn in the active theme colors and looks the same in dark and light themes. The title bar can be dragged; double-click maximizes and restores the window; buttons minimize, maximize/restore, and hide the window to the tray; edges and corners resize the window (with a minimum size clamp), and dragging a maximized window cleanly restores it and keeps moving with the cursor.
@@ -86,13 +88,13 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 <a id="install"></a>
 ## 📦 Installation
 
-Run `OverHUD-Setup-1.1.4.exe`:
+Run `OverHUD-Setup-1.1.5.exe`:
 
 * the default installation folder is `%LOCALAPPDATA%\Programs\OverHUD`;
 * Start menu and desktop shortcuts are created;
 * an entry is written to the registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD`) for uninstalling via “Apps & features”;
 * `uninstall.exe` in the installation folder removes the app, shortcuts, and registry entry (settings in `%APPDATA%\crosshair-overlay` remain);
-* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.4.exe /S /R` relaunch OverHUD after installation.
+* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.5.exe /S /R` relaunch OverHUD after installation.
 
 On first launch the settings window opens; on later launches the app stays in the tray. You can open the window from the tray icon menu or by launching `overhud.exe` again.
 
@@ -102,7 +104,7 @@ On first launch the settings window opens; on later launches the app stays in th
 powershell -ExecutionPolicy Bypass -File .\build-setup.ps1
 ```
 
-The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.4.exe` (no portable build is produced).
+The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.5.exe` (no portable build is produced).
 
 ---
 
@@ -157,7 +159,7 @@ On the left is a live preview (the scale is chosen automatically, and the captio
 
 * Simple mode: shape chips (Cross / T-Cross / Dot / Ring / Art), length/thickness/gap sliders (in u), color (palette + picker), opacity 0–100 %, brightness 50–300 %, outline (color, thickness), center dot. When Art is selected, a 32×32 pixel-art editor appears next to it.
 * Image import (Art): **Import image** opens a picture (PNG, JPEG, WebP, BMP, TIFF) and turns it into a 32×32 pixel-art crosshair. **Remove background** flood-fills the plain background from the edges and makes it transparent. **Auto-scale** fits the artwork to a comfortable pixel size. The image is supersampled 4×4, keeps its aspect ratio, and takes the dominant foreground color.
-* Animation: a single **Animation** Off/On switch with two sliders — gap and duration. It is stored with the crosshair and works in the preview and on the overlay; clicking the preview tests the pulse. The overlay window is sized from the animated extent, so the pulse is never clipped (cross, T-cross, and ring animate). For crosshairs that cannot animate (dot only, pixel art only) the whole Animation section is hidden — no heading and no “unavailable” note.
+* Animation: a single **Animation** Off/On switch with two sliders — gap and duration. It is stored with the crosshair and works in the preview and on the overlay; clicking the preview tests the pulse. The overlay window is sized from the animated extent, so the pulse is never clipped (cross and ring animate). For crosshairs that cannot animate (T-cross, dot only, pixel art only) the whole Animation section is hidden — no heading and no “unavailable” note.
 * Extended mode: “Cross” section (thickness, gap, 4 arms with checkboxes and lengths, rounded caps, color), “Dot”, “Ring”, “Pixel art (raster)” (pixel size, color, 32×32 editor), “Position” (X/Y offset, rotation), outline.
 * Top bar: **Save to Library**, **Reset**, **Copy**.
 * Every change is sent to the overlay immediately and autosaved to `config.json` (including the active library preset), so work survives a crash or an unexpected exit; if the modified crosshair no longer matches the active preset, the “ACTIVE” mark is removed.
@@ -168,6 +170,7 @@ On the left is a live preview (the scale is chosen automatically, and the captio
 
 * “Game mode” — Borderless Windowed switch (recommended): written to `config.json` and applied immediately.
 * “Scaling & resolution” — primary monitor size and current `1 unit = N px` factor.
+* “Crosshair position” — **Change position** opens position mode (a compact bar at the top): move the crosshair with the mouse cursor or type X / Y in screen pixels, then **Save**, **Reset** to the centre, or **Cancel**.
 * “Theme and language” — Light / Dark and English / Russian. Control widths are computed from the wider of both languages, so switching the language does not move buttons or chips.
 * “Renderer” — graphics backend for the settings window: **DX12** (default), **Vulkan**, or **OpenGL**. The choice is saved immediately and applied after a restart; if the selected backend is unavailable, OverHUD automatically restarts with OpenGL (glow). It can also be overridden at launch with `--renderer=dx12|vulkan|opengl` or the `CROSSHAIR_RENDERER` environment variable.
 * “Hotkeys” — key assignment for Hide / show overlay and Next preset, plus the crosshair nudge step for arrow keys (outside Borderless Windowed).
@@ -350,13 +353,14 @@ All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`
 <a id="tests"></a>
 ## 🧪 Tests
 
-`cargo test --offline` — **76 tests**:
+`cargo test --offline` - **77 tests**:
 
 * rendering and centering: the center of mass of opaque pixels coincides with the center for 1920×1080, 1366×768, 1280×720, 2560×1440, 3840×2160, 1365×769, 1600×900, 3440×1440, 1024×768, 800×600, and for odd thickness 1 u;
 * settings window auto-scaling: the layout fits entirely in the work area on 1365×769, 1366×768, 1600×900, 1920×1080, 2560×1440, 3440×1440, and 3840×2160, at 125–200 % DPI, and zoom is clamped to 0.65×–1.5× on tiny and huge screens;
 * renderer: DX12/Vulkan/OpenGL/glow name parsing for `--renderer=` and `CROSSHAIR_RENDERER`, `config.json` round-trip of the `renderer` and `active_preset` fields, defaults for old configs and repair of a broken preset index;
 * image import: conversion of a picture into 32×32 pixel art, background flood-fill becoming transparent, keeping the dominant foreground color, transparent PNGs, rejection of empty pictures, aspect ratio, and Auto-scale;
-* T-cross animation: the shot pulse widens the bar, the animated extent grows by the pulse gap, and the pulse stays inside the extent used to size the overlay window;
+* T-cross: the bar through the center with the stem going down, a balanced stem that reaches as far down as the bar reaches sideways, the whole T (not just its stem) stays inside the extent used to size the overlay window, and the T-cross never animates while a ring layer still does;
+* position mode layout: the placement window is compact and follows the requested screen point instead of growing, and positions outside the monitor are clamped to the screen bounds;
 * sliders: number formatting without forced trailing zeros (Extended up to 4 decimal places, Simple up to 1);
 * T-cross: bar and stem orientation, difference from upside-down “⊥”;
 * overlay window layout: global crosshair center = monitor center at all resolutions, even window side, non-zero monitor origin, offset, size clamp;

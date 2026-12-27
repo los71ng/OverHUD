@@ -50,15 +50,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-    PostThreadMessageW, RegisterClassW, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, UnregisterClassW,
-    UpdateLayeredWindow, GWLP_USERDATA, HHOOK, HICON, HWND_TOPMOST, IDC_ARROW, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, ULW_ALPHA, WH_MOUSE_LL, WM_APP,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_QUIT,
-    WM_RBUTTONDOWN, WM_TIMER, WNDCLASSW, WNDCLASS_STYLES, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW,
+    PostQuitMessage, PostThreadMessageW, RegisterClassW, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
+    UnregisterClassW, UpdateLayeredWindow, GWLP_USERDATA, HHOOK, HICON, HWND_TOPMOST, IDC_ARROW,
+    MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, ULW_ALPHA,
+    WH_MOUSE_LL, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN,
+    WM_QUIT, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSW, WNDCLASS_STYLES, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const CLASS_NAME: &str = "OverHUDWindowClass";
@@ -81,6 +81,10 @@ const HK_NUDGE_DOWN: i32 = 7;
 /// Animation timer (≈60 frames per second while the shot pulse is running).
 const TIMER_ANIM: usize = 1;
 const TIMER_ANIM_MS: u32 = 16;
+/// Position-mode timer: keeps the crosshair under the mouse cursor while the
+/// user places it (≈66 frames per second).
+const TIMER_POSITION: usize = 2;
+const TIMER_POSITION_MS: u32 = 15;
 
 /// State shared by the settings window with the overlay thread.
 #[derive(Clone, Debug, Default)]
@@ -99,6 +103,23 @@ pub struct OverlaySettings {
     /// Revision number: incremented on every change so the settings
     /// window notices edits made by the overlay (preset cycling, nudging).
     pub rev: u64,
+    /// Position mode (Settings → "Crosshair position"): the overlay shows the
+    /// crosshair at `position_px` (and follows the mouse unless pinned) while
+    /// the user places it. The saved offset is not changed until Save.
+    pub positioning: bool,
+    /// Position mode: offset of the crosshair from the monitor centre in
+    /// physical pixels. The overlay writes the cursor position here and the
+    /// position bar writes typed coordinates / Reset here.
+    pub position_px: (f32, f32),
+    /// Position mode: true while the cursor is over the position bar (or a
+    /// coordinate field is being edited), so the overlay holds the crosshair
+    /// at `position_px` instead of following the cursor.
+    pub position_pinned: bool,
+    /// Position mode: screen rectangle of the position bar `(left, top, right,
+    /// bottom)` in physical pixels. The overlay also holds the crosshair while
+    /// the cursor is inside this rectangle, so moving the mouse onto the bar
+    /// to press Save never drags the crosshair along with it.
+    pub position_bar: (i32, i32, i32, i32),
 }
 
 /// Last hotkey registration error (key name) so the settings
@@ -266,6 +287,17 @@ impl ScreenRect {
     fn center_y(&self) -> f32 {
         self.top as f32 + self.height as f32 / 2.0
     }
+
+    /// Clamps an offset from the screen centre (physical pixels) so the
+    /// crosshair centre always stays on the monitor.
+    fn clamp_position(&self, px: f32, py: f32) -> (f32, f32) {
+        let half_w = (self.width as f32 / 2.0 - 1.0).max(0.0);
+        let half_h = (self.height as f32 / 2.0 - 1.0).max(0.0);
+        (
+            if px.is_finite() { px.clamp(-half_w, half_w) } else { 0.0 },
+            if py.is_finite() { py.clamp(-half_h, half_h) } else { 0.0 },
+        )
+    }
 }
 
 /// Primary monitor rectangle: `GetMonitorInfoW`, and on error —
@@ -339,6 +371,36 @@ impl OverlayLayout {
             top,
             draw_cx,
             draw_cy,
+            scale,
+        }
+    }
+
+    /// Layout for position mode: a compact window of the crosshair's own size
+    /// is placed around the requested point (`px`, `py` — offset from the
+    /// monitor centre in physical pixels). The crosshair is drawn at the
+    /// window centre with its stored offset ignored, so it can be placed
+    /// anywhere on the screen without growing a huge layered window.
+    fn position(screen: ScreenRect, crosshair: &Crosshair, px: f32, py: f32) -> Self {
+        let scale = Crosshair::unit_scale_for_height(screen.height);
+        let (px, py) = screen.clamp_position(px, py);
+        let extent_units = crosshair.extent_units_with_animation();
+        // +10 px margin for antialiasing and rounding.
+        let half_side = (extent_units * scale + 10.0).ceil() as i32;
+        let mut side = (half_side * 2).max(MIN_OVERLAY_SIDE);
+        if side % 2 != 0 {
+            side += 1;
+        }
+        side = side.min(MAX_OVERLAY_SIDE);
+        let cx = screen.center_x() + px;
+        let cy = screen.center_y() + py;
+        let left = (cx - side as f32 / 2.0).round() as i32;
+        let top = (cy - side as f32 / 2.0).round() as i32;
+        Self {
+            side,
+            left,
+            top,
+            draw_cx: cx - left as f32,
+            draw_cy: cy - top as f32,
             scale,
         }
     }
@@ -660,6 +722,11 @@ struct OverlayState {
     layout: OverlayLayout,
     /// Whether the window is currently shown.
     shown: bool,
+    /// Position mode: the crosshair follows the cursor / sits at `position_px`.
+    positioning: bool,
+    position_px: (f32, f32),
+    /// Whether the position-mode timer is running.
+    position_timer_on: bool,
 }
 
 impl OverlayState {
@@ -690,8 +757,15 @@ impl OverlayState {
             last_tick: None,
             pixmap: new_pixmap(MIN_OVERLAY_SIDE, MIN_OVERLAY_SIDE)?,
             screen,
-            layout: OverlayLayout::compute(screen, &settings.crosshair, settings.borderless_windowed),
+            layout: if settings.positioning {
+                OverlayLayout::position(screen, &settings.crosshair, settings.position_px.0, settings.position_px.1)
+            } else {
+                OverlayLayout::compute(screen, &settings.crosshair, settings.borderless_windowed)
+            },
             shown: false,
+            positioning: settings.positioning,
+            position_px: settings.position_px,
+            position_timer_on: false,
         };
         state.current = state.displayed_crosshair();
         state.guard = HotkeyGuard::register_all(&state.hotkeys);
@@ -720,6 +794,8 @@ impl OverlayState {
         self.presets = settings.presets;
         self.active_preset = settings.active_preset;
         self.hotkeys = settings.hotkeys;
+        self.positioning = settings.positioning;
+        self.position_px = settings.position_px;
         if hotkeys_changed {
             self.guard.apply(&self.hotkeys);
         }
@@ -736,7 +812,9 @@ impl OverlayState {
 
     /// Shows/hides the window and redraws the content if needed.
     fn apply_visibility(&mut self) -> Result<()> {
-        if !self.current.visible {
+        // In position mode the crosshair is always shown, even if the overlay
+        // itself is hidden: the user is placing it right now.
+        if !self.positioning && !self.current.visible {
             if self.shown {
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -753,8 +831,16 @@ impl OverlayState {
             None => eprintln!("[overlay] could not determine the monitor size — keeping the previous one"),
         }
 
-        let layout =
-            OverlayLayout::compute(self.screen, &self.current, self.borderless_windowed);
+        let layout = if self.positioning {
+            OverlayLayout::position(
+                self.screen,
+                &self.current,
+                self.position_px.0,
+                self.position_px.1,
+            )
+        } else {
+            OverlayLayout::compute(self.screen, &self.current, self.borderless_windowed)
+        };
         if layout.side != self.layout.side {
             // Create new resources first: on error the old ones remain usable.
             let gdi = GdiResources::new(layout.side, layout.side)?;
@@ -788,8 +874,7 @@ impl OverlayState {
         Ok(())
     }
 
-    /// Enables or disables the animation timer depending on whether
-    /// the shot pulse is currently active.
+    /// Enables or disables the animation timer and the position-mode timer.
     fn sync_timer(&mut self) {
         let need = self.current.visible
             && self.current.supports_animation()
@@ -806,7 +891,91 @@ impl OverlayState {
                 self.timer_on = false;
                 self.last_tick = None;
             }
+
+            if self.positioning && !self.position_timer_on {
+                if SetTimer(self.hwnd, TIMER_POSITION, TIMER_POSITION_MS, None) != 0 {
+                    self.position_timer_on = true;
+                }
+            } else if !self.positioning && self.position_timer_on {
+                let _ = KillTimer(self.hwnd, TIMER_POSITION);
+                self.position_timer_on = false;
+            }
         }
+    }
+
+    /// One position-mode frame: the crosshair follows the mouse cursor, or
+    /// stays at the pinned position while the cursor is over the position bar.
+    /// The current cursor position (offset from the monitor centre in pixels)
+    /// is written back to the shared state so the coordinate fields in the
+    /// position bar follow it live.
+    fn position_tick(&mut self) {
+        if !self.positioning {
+            return;
+        }
+        let (pinned, current, bar) = {
+            let shared = lock(&self.shared);
+            (
+                shared.position_pinned,
+                shared.position_px,
+                shared.position_bar,
+            )
+        };
+        let mut px = current.0;
+        let mut py = current.1;
+        let cursor = {
+            let mut point = POINT::default();
+            if unsafe { GetCursorPos(&mut point) }.is_ok() {
+                Some(point)
+            } else {
+                None
+            }
+        };
+        // The bar rectangle is known to the overlay immediately, so the
+        // crosshair never jumps onto the bar while the mouse travels to the
+        // Save / Reset / Cancel buttons.
+        let over_bar = match cursor {
+            Some(point) if bar.2 > bar.0 && bar.3 > bar.1 => {
+                point.x >= bar.0 && point.x < bar.2 && point.y >= bar.1 && point.y < bar.3
+            }
+            _ => false,
+        };
+        if !pinned && !over_bar {
+            if let Some(point) = cursor {
+                px = point.x as f32 - self.screen.center_x();
+                py = point.y as f32 - self.screen.center_y();
+            }
+        }
+        let (px, py) = self.screen.clamp_position(px, py);
+        {
+            let mut shared = lock(&self.shared);
+            if (shared.position_px.0 - px).abs() > 0.01 || (shared.position_px.1 - py).abs() > 0.01 {
+                shared.position_px = (px, py);
+            }
+        }
+        self.position_px = (px, py);
+        let layout = OverlayLayout::position(self.screen, &self.current, px, py);
+        if layout.side != self.layout.side {
+            match (
+                GdiResources::new(layout.side, layout.side),
+                new_pixmap(layout.side, layout.side),
+            ) {
+                (Ok(gdi), Ok(pixmap)) => {
+                    self.gdi = gdi;
+                    self.pixmap = pixmap;
+                    self.layout = layout;
+                }
+                _ => return,
+            }
+        } else {
+            self.layout = layout;
+        }
+        if let Err(error) = self.redraw() {
+            eprintln!("[overlay] position frame: {error:#}");
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOW);
+        }
+        self.shown = true;
     }
 
     /// One animation frame: advances time, redraws the crosshair, and
@@ -830,7 +999,7 @@ impl OverlayState {
 
     /// Starts the shot pulse.
     fn trigger_shot(&mut self) {
-        if !self.current.visible {
+        if !self.current.visible || self.positioning {
             return;
         }
         self.anim.trigger_shot();
@@ -924,8 +1093,13 @@ impl OverlayState {
     /// Draws the crosshair into the pixmap and copies pixels into the DIB buffer (RGBA -> BGRA).
     fn redraw(&mut self) -> Result<()> {
         self.pixmap.data_mut().fill(0);
-        let crosshair = effective_crosshair(&self.current, self.borderless_windowed);
-        let pose = if crosshair.supports_animation() {
+        let mut crosshair = effective_crosshair(&self.current, self.borderless_windowed);
+        if self.positioning {
+            // Position mode: the window itself sits around the placement point,
+            // so the stored offset is not applied inside it.
+            crosshair.offset = (0.0, 0.0);
+        }
+        let pose = if !self.positioning && crosshair.supports_animation() {
             self.anim.pose(&crosshair.animation)
         } else {
             AnimPose::REST
@@ -1001,6 +1175,9 @@ impl Drop for OverlayState {
             if self.timer_on {
                 let _ = KillTimer(self.hwnd, TIMER_ANIM);
             }
+            if self.position_timer_on {
+                let _ = KillTimer(self.hwnd, TIMER_POSITION);
+            }
             if !self.hook.is_invalid() {
                 if let Err(error) = UnhookWindowsHookEx(self.hook) {
                     eprintln!("[overlay] UnhookWindowsHookEx: {error}");
@@ -1038,6 +1215,13 @@ unsafe extern "system" fn window_proc(
             let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut OverlayState;
             if !state.is_null() {
                 (*state).tick();
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_POSITION => {
+            let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut OverlayState;
+            if !state.is_null() {
+                (*state).position_tick();
             }
             LRESULT(0)
         }
@@ -1290,6 +1474,35 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn position_mode_layout_follows_the_point_and_stays_on_screen() {
+        let screen = screen(1600, 900);
+        let crosshair = Crosshair::default();
+        let center = OverlayLayout::position(screen, &crosshair, 0.0, 0.0);
+        let extent = crosshair.extent_units_with_animation() * center.scale + 10.0;
+        assert!(center.side >= (extent.ceil() as i32) * 2);
+        assert_eq!(center.side % 2, 0);
+        assert!((center.draw_cx - center.side as f32 / 2.0).abs() <= 1.0);
+        assert!((center.draw_cy - center.side as f32 / 2.0).abs() <= 1.0);
+
+        // Far from the centre the window moves with the point instead of growing.
+        let corner = OverlayLayout::position(screen, &crosshair, 700.0, -400.0);
+        assert_eq!(corner.side, center.side);
+        let cx = corner.left as f32 + corner.draw_cx;
+        let cy = corner.top as f32 + corner.draw_cy;
+        assert!((cx - 1500.0).abs() <= 1.0, "cx {cx}");
+        assert!((cy - 50.0).abs() <= 1.0, "cy {cy}");
+
+        // Requests outside the monitor are clamped to the screen bounds.
+        let clamped = OverlayLayout::position(screen, &crosshair, 5000.0, -5000.0);
+        let cx = clamped.left as f32 + clamped.draw_cx;
+        let cy = clamped.top as f32 + clamped.draw_cy;
+        // Half extent minus a one-pixel margin: 800 + 799 and 450 - 449.
+        assert!((1598.0..=1599.5).contains(&cx), "cx {cx}");
+        assert!((0.5..=1.5).contains(&cy), "cy {cy}");
+        assert_eq!(screen.clamp_position(f32::NAN, f32::INFINITY), (0.0, 0.0));
     }
 
     #[test]

@@ -105,6 +105,10 @@ fn main() -> anyhow::Result<()> {
         presets,
         active_preset,
         rev: 0,
+        positioning: false,
+        position_px: (0.0, 0.0),
+        position_pinned: false,
+        position_bar: (0, 0, 0, 0),
     };
     let shared = Arc::new(Mutex::new(initial));
     let (tx, rx) = crossbeam_channel::unbounded();

@@ -248,6 +248,17 @@ pub fn ru(en: &str) -> &str {
             => "Рендерер используется окном настроек. DX12 работает в большинстве систем Windows 10/11; Vulkan может помочь на некоторых драйверах; OpenGL — самый совместимый запасной вариант. Перезапустите OverHUD, чтобы применить выбор. Если выбранный рендерер недоступен, OverHUD автоматически переключится на OpenGL.",
         "Renderer changed. Restart OverHUD to apply."
             => "Рендерер изменён. Перезапустите OverHUD, чтобы применить.",
+        // --- Crosshair position mode ----------------------------------------
+        "Crosshair position" => "Положение прицела",
+        "Place the crosshair anywhere on the screen. Position mode shrinks this window into a small bar at the top: move the mouse to move the crosshair, or type exact X and Y coordinates in screen pixels, then press Save. Reset returns the crosshair to the screen centre."
+            => "Поставьте прицел в любое место экрана. В режиме положения окно сворачивается в небольшую панель сверху: двигайте мышь — прицел следует за курсором, либо введите точные координаты X и Y в пикселях экрана и нажмите «Сохранить». «Сброс» возвращает прицел в центр экрана.",
+        "Borderless Windowed mode keeps the crosshair in the centre. Saving a position turns Borderless Windowed mode off."
+            => "Режим Borderless Windowed удерживает прицел в центре. Сохранение положения выключает Borderless Windowed.",
+        "Change position" => "Изменить положение",
+        "Screen: {} × {} px" => "Экран: {} × {} px",
+        "Move the mouse to place the crosshair. Over this bar the crosshair stays still; you can also type exact X and Y coordinates in screen pixels."
+            => "Двигайте мышью, чтобы поставить прицел. Когда курсор на этой панели, прицел стоит на месте; также можно ввести точные координаты X и Y в пикселях экрана.",
+        "Position saved: X {}, Y {} px" => "Положение сохранено: X {}, Y {} px",
         "Hotkeys" => "Горячие клавиши",
         "Hide / show overlay" => "Показать / скрыть оверлей",
         "Next preset" => "Следующий пресет",
