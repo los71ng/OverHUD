@@ -51,14 +51,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW,
-    PostQuitMessage, PostThreadMessageW, RegisterClassW, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
-    UnregisterClassW, UpdateLayeredWindow, GWLP_USERDATA, HHOOK, HICON, HWND_TOPMOST, IDC_ARROW,
-    MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, ULW_ALPHA,
-    WH_MOUSE_LL, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN,
-    WM_QUIT, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSW, WNDCLASS_STYLES, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, LoadImageW,
+    PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    UnhookWindowsHookEx, UnregisterClassW, UpdateLayeredWindow, GWLP_USERDATA, HHOOK, HICON,
+    HWND_TOPMOST, IDC_ARROW, IMAGE_ICON, LR_SHARED, MSG, SM_CXICON, SM_CXSCREEN, SM_CXSMICON,
+    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, ULW_ALPHA, WH_MOUSE_LL, WM_APP,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_QUIT,
+    WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const CLASS_NAME: &str = "OverHUDWindowClass";
@@ -469,22 +470,42 @@ struct ClassRegistration {
 impl ClassRegistration {
     fn register(instance: HINSTANCE, class_name: &str) -> Result<Self> {
         let name = wide(class_name);
-        let window_class = WNDCLASSW {
-            style: WNDCLASS_STYLES(0),
+        // Icon from the executable's embedded RT_GROUP_ICON (resource id 1),
+        // so the overlay window also reports the OverHUD logo to Windows.
+        let load_icon = |cx: i32| -> HICON {
+            unsafe {
+                LoadImageW(
+                    instance,
+                    PCWSTR(1 as *const u16),
+                    IMAGE_ICON,
+                    cx,
+                    cx,
+                    LR_SHARED,
+                )
+            }
+            .map(|handle| HICON(handle.0))
+            .unwrap_or_default()
+        };
+        let big_icon = load_icon(unsafe { GetSystemMetrics(SM_CXICON) }.max(32));
+        let small_icon = load_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16));
+        let window_class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: Default::default(),
             lpfnWndProc: Some(window_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: instance,
-            hIcon: HICON::default(),
+            hIcon: big_icon,
             hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
             hbrBackground: HBRUSH::default(),
             lpszMenuName: PCWSTR::null(),
             lpszClassName: PCWSTR(name.as_ptr()),
+            hIconSm: small_icon,
         };
 
-        let atom = unsafe { RegisterClassW(&window_class) };
+        let atom = unsafe { RegisterClassExW(&window_class) };
         if atom == 0 {
-            bail!("RegisterClassW: {}", std::io::Error::last_os_error());
+            bail!("RegisterClassExW: {}", std::io::Error::last_os_error());
         }
 
         Ok(Self { name, instance })

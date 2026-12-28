@@ -101,6 +101,7 @@ pub fn ru(en: &str) -> &str {
         "Show overlay" => "Показать оверлей",
         "Open OverHUD" => "Открыть OverHUD",
         "Open hotkey settings" => "Настроить горячие клавиши",
+        "Restart" => "Перезапустить",
         "Exit" => "Выход",
         // --- Tray: active crosshair name ------------------------------------
         "Current crosshair: {}" => "Текущий прицел: {}",
@@ -204,6 +205,8 @@ pub fn ru(en: &str) -> &str {
         "Crosshair reset to defaults" => "Прицел сброшен к значениям по умолчанию",
         "Changes are applied to the overlay immediately; press Save to Library to keep the preset."
             => "Изменения сразу применяются к оверлею; в библиотеку пресет попадает по кнопке «В библиотеку».",
+        "Changes are applied to the overlay immediately; press Save to update the preset or Save to Library to create a new one."
+            => "Изменения сразу применяются к оверлею; нажмите «Сохранить», чтобы обновить пресет, или «В библиотеку», чтобы создать новый.",
         "Preview · ×{} · 1 unit = 1 px at 1080p"
             => "Превью · ×{} · 1 у.е. = 1 px при 1080p",
         "Brush" => "Кисть",
@@ -248,6 +251,8 @@ pub fn ru(en: &str) -> &str {
             => "Рендерер используется окном настроек. DX12 работает в большинстве систем Windows 10/11; Vulkan может помочь на некоторых драйверах; OpenGL — самый совместимый запасной вариант. Перезапустите OverHUD, чтобы применить выбор. Если выбранный рендерер недоступен, OverHUD автоматически переключится на OpenGL.",
         "Renderer changed. Restart OverHUD to apply."
             => "Рендерер изменён. Перезапустите OverHUD, чтобы применить.",
+        "Restart OverHUD to apply the selected renderer."
+            => "Перезапустите OverHUD, чтобы применить выбранный рендерер.",
         // --- Crosshair position mode ----------------------------------------
         "Crosshair position" => "Положение прицела",
         "Place the crosshair anywhere on the screen. Position mode shrinks this window into a small bar at the top: move the mouse to move the crosshair, or type exact X and Y coordinates in screen pixels, then press Save. Reset returns the crosshair to the screen centre."
@@ -350,6 +355,8 @@ pub fn ru(en: &str) -> &str {
             => "в буфере только настройки прицела — их можно вставить в Import",
         "Could not copy: {}" => "Не удалось скопировать: {}",
         "Could not save the library: {}" => "Не удалось сохранить библиотеку: {}",
+        "changes saved to the preset" => "изменения сохранены в пресет",
+        "Could not restart OverHUD" => "Не удалось перезапустить OverHUD",
         "Edit «{}»" => "Редактирование «{}»",
         "preset loaded into Designer and applied to the overlay"
             => "пресет загружен в редактор и применён к оверлею",

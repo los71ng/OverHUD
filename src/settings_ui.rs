@@ -1655,6 +1655,13 @@ pub struct SettingsApp {
     library: LibraryState,
     /// Index of the preset currently applied to the overlay.
     active_preset: Option<usize>,
+    /// Preset opened with "Edit" in the library: its unsaved Designer changes
+    /// are written back to this preset by the Save button. Cleared when a new
+    /// crosshair is started or another preset is applied.
+    editing_preset: Option<usize>,
+    /// Renderer the current process was actually started with (differs from
+    /// `config.renderer` after the user picks another one until Restart).
+    running_renderer: RenderBackend,
     save_dialog_open: bool,
     save_name: String,
     save_focus_done: bool,
@@ -2031,6 +2038,7 @@ impl SettingsApp {
         shared: Arc<Mutex<OverlaySettings>>,
         tx: Sender<OverlaySettings>,
         config: AppConfig,
+        renderer: RenderBackend,
         start_hidden: bool,
         zoom: f32,
     ) -> Self {
@@ -2102,6 +2110,8 @@ impl SettingsApp {
             titlebar_theme: None,
             library,
             active_preset,
+            editing_preset: None,
+            running_renderer: renderer,
             save_dialog_open: false,
             save_name: String::new(),
             save_focus_done: false,
@@ -2164,6 +2174,7 @@ impl SettingsApp {
             next_preset: t("Next preset").to_owned(),
             open_window: t("Open OverHUD").to_owned(),
             open_hotkeys: t("Open hotkey settings").to_owned(),
+            restart: t("Restart").to_owned(),
             exit: t("Exit").to_owned(),
             header: "OverHUD".to_owned(),
         }
@@ -2358,6 +2369,30 @@ impl SettingsApp {
                 let message = format!("could not start the setup: {error}");
                 self.notify_card(ctx, t("Could not start the update installer"), message.clone());
                 self.update_state = UpdateState::DownloadFailed(message);
+            }
+        }
+    }
+
+    /// Restarts OverHUD (new renderer, or the tray menu "Restart" item).
+    /// The new process waits for this one to exit and release the
+    /// single-instance mutex, then opens its settings window.
+    fn restart_now(&mut self, ctx: &egui::Context) {
+        if let Err(error) = self.persist_config() {
+            eprintln!("[ui] could not save config.json before restarting: {error:#}");
+        }
+        match crate::spawn_restart_process() {
+            Ok(()) => {
+                self.exiting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.request_repaint();
+            }
+            Err(error) => {
+                eprintln!("[ui] could not restart OverHUD: {error:#}");
+                self.notify_card(
+                    ctx,
+                    t("Could not restart OverHUD"),
+                    format!("{error}"),
+                );
             }
         }
     }
@@ -2722,6 +2757,11 @@ impl SettingsApp {
             }
             let preset_changed = self.active_preset != active_preset;
             self.active_preset = active_preset;
+            if preset_changed || crosshair_changed {
+                // A hotkey changed the crosshair or picked another preset: the
+                // old "Edit" target is no longer what is shown in Designer.
+                self.editing_preset = active_preset;
+            }
             let visibility_changed = self.overlay_on != crosshair.visible;
             self.overlay_on = crosshair.visible;
             // Autosave hotkey-driven changes (preset cycling, visibility toggle,
@@ -2906,6 +2946,7 @@ impl SettingsApp {
         self.art_last_cell = None;
         self.art_source = None;
         self.active_preset = None;
+        self.editing_preset = None;
         self.config.borderless_windowed = true;
         match self.persist_config() {
             Ok(()) => self.notify_card(
@@ -3012,6 +3053,7 @@ impl SettingsApp {
         self.art_backup = self.crosshair.art;
         self.art_last_cell = None;
         self.active_preset = Some(index);
+        self.editing_preset = Some(index);
         self.push_overlay_settings();
         self.autosave_config();
         self.view = ViewState::Designer;
@@ -3034,6 +3076,7 @@ impl SettingsApp {
         self.art_last_cell = None;
         self.overlay_on = true;
         self.active_preset = Some(index);
+        self.editing_preset = None;
         self.push_overlay_settings();
         self.autosave_config();
         self.notify_card(
@@ -3076,6 +3119,11 @@ impl SettingsApp {
             Some(active) if active > index => Some(active - 1),
             other => other,
         };
+        self.editing_preset = match self.editing_preset {
+            Some(editing) if editing == index => None,
+            Some(editing) if editing > index => Some(editing - 1),
+            other => other,
+        };
         if self.persist_library(ctx) {
             self.push_overlay_settings();
             self.autosave_config();
@@ -3099,6 +3147,7 @@ impl SettingsApp {
         });
         let new_index = self.library.saved_crosshairs.len() - 1;
         self.active_preset = Some(new_index);
+        self.editing_preset = Some(new_index);
         self.close_save_dialog();
         self.view = ViewState::Library;
         if self.persist_library(ctx) {
@@ -3109,6 +3158,41 @@ impl SettingsApp {
                 tf("Saved «{}»", &[&name]),
                 t("preset added to My Library"),
             );
+        }
+    }
+
+    /// Writes the current Designer crosshair back into the preset opened
+    /// with "Edit" (the Save button shown while editing an existing preset).
+    fn save_edited_preset(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.editing_preset else {
+            return;
+        };
+        let Some(name) = self
+            .library
+            .saved_crosshairs
+            .get(index)
+            .map(|item| item.name.clone())
+        else {
+            self.editing_preset = None;
+            return;
+        };
+        let before = self.library.saved_crosshairs[index].crosshair;
+        let mut crosshair = self.crosshair.sanitized();
+        crosshair.visible = true;
+        self.library.saved_crosshairs[index].crosshair = crosshair;
+        if self.persist_library(ctx) {
+            self.active_preset = Some(index);
+            self.push_overlay_settings();
+            self.autosave_config();
+            self.notify_card(
+                ctx,
+                tf("Saved «{}»", &[&name]),
+                t("changes saved to the preset"),
+            );
+        } else {
+            // Keep the library and the active marker consistent if the disk
+            // write failed.
+            self.library.saved_crosshairs[index].crosshair = before;
         }
     }
 
@@ -3176,6 +3260,7 @@ impl SettingsApp {
                 self.art_backup = self.crosshair.art;
                 self.art_last_cell = None;
                 self.active_preset = None;
+                self.editing_preset = None;
                 self.push_overlay_settings();
                 self.autosave_config();
                 self.close_import_dialog();
@@ -3782,6 +3867,7 @@ impl SettingsApp {
         let mut toggle_clicked = false;
         let mut copy_clicked = false;
         let mut save_clicked = false;
+        let mut save_library_clicked = false;
         let mut reset_clicked = false;
         let mut import_clicked = false;
 
@@ -3790,6 +3876,11 @@ impl SettingsApp {
         let show_copy = designer;
         let show_reset = designer;
         let show_save = designer;
+        // "Save" overwrites the preset opened with Edit and is shown for the
+        // whole editing session (from the moment the editor opens); a new
+        // crosshair has no Edit target, so it only offers "Save to Library"
+        // (asks for a name) and never creates duplicates when editing.
+        let show_save_edit = designer && self.editing_preset.is_some();
         let show_insert = self.view == ViewState::Library;
         let dark = theme::theme().is_dark();
         let overlay_label = mix_color(pal().text, pal().muted, 0.35);
@@ -3801,16 +3892,21 @@ impl SettingsApp {
         enum TopAction {
             Insert,
             Save,
+            SaveLibrary,
             Reset,
             Copy,
         }
 
         // Labels are stored as English localization keys so widths are computed
         // from the widest of both languages and do not shift when switching.
+        // Order is left to right on screen.
         let actions: Vec<(TopAction, &'static str)> = if designer {
             let mut actions = Vec::new();
+            if show_save_edit {
+                actions.push((TopAction::Save, "Save"));
+            }
             if show_save {
-                actions.push((TopAction::Save, "Save to Library"));
+                actions.push((TopAction::SaveLibrary, "Save to Library"));
             }
             if show_reset {
                 actions.push((TopAction::Reset, "Reset"));
@@ -3888,14 +3984,6 @@ impl SettingsApp {
                 }
             }
         }
-        let width_for = |kind: TopAction| -> f32 {
-            let index = match kind {
-                TopAction::Save | TopAction::Insert => 0,
-                TopAction::Reset => 1,
-                TopAction::Copy => 2,
-            };
-            action_widths.get(index).copied().unwrap_or(0.0)
-        };
         let action_rows = action_row_groups.len();
         let brand_h = if screen_w < 430.0 {
             36.0
@@ -3954,6 +4042,7 @@ impl SettingsApp {
                                         match kind {
                                             TopAction::Insert => import_clicked = true,
                                             TopAction::Save => save_clicked = true,
+                                            TopAction::SaveLibrary => save_library_clicked = true,
                                             TopAction::Reset => reset_clicked = true,
                                             TopAction::Copy => copy_clicked = true,
                                         }
@@ -3966,47 +4055,19 @@ impl SettingsApp {
                     ui.horizontal_centered(|ui| {
                         brand(ui, self.logo_tex.as_ref());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if show_insert
-                                && top_action(
-                                    ui,
-                                    t("Insert"),
-                                    width_for(TopAction::Insert),
-                                )
-                                .clicked()
-                            {
-                                import_clicked = true;
-                            }
-                            if show_insert {
-                                ui.add_space(6.0);
-                            }
-                            if show_copy
-                                && top_action(ui, t("Copy"), width_for(TopAction::Copy)).clicked()
-                            {
-                                copy_clicked = true;
-                            }
-                            if show_copy {
-                                ui.add_space(6.0);
-                            }
-                            if show_reset
-                                && top_action(ui, t("Reset"), width_for(TopAction::Reset))
-                                    .clicked()
-                            {
-                                reset_clicked = true;
-                            }
-                            if show_reset {
-                                ui.add_space(6.0);
-                            }
-                            if show_save
-                                && top_action(
-                                    ui,
-                                    t("Save to Library"),
-                                    width_for(TopAction::Save),
-                                )
-                                .clicked()
-                            {
-                                save_clicked = true;
-                            }
-                            if show_save {
+                            // right_to_left places the first widget on the right,
+                            // so iterate the left-to-right action list in reverse.
+                            for index in (0..actions.len()).rev() {
+                                let (kind, label) = actions[index];
+                                if top_action(ui, t(label), action_widths[index]).clicked() {
+                                    match kind {
+                                        TopAction::Insert => import_clicked = true,
+                                        TopAction::Save => save_clicked = true,
+                                        TopAction::SaveLibrary => save_library_clicked = true,
+                                        TopAction::Reset => reset_clicked = true,
+                                        TopAction::Copy => copy_clicked = true,
+                                    }
+                                }
                                 ui.add_space(6.0);
                             }
                             if toggle_pill(ui, self.overlay_on, t("Hide / show overlay")).clicked() {
@@ -4019,45 +4080,20 @@ impl SettingsApp {
                         brand(ui, self.logo_tex.as_ref());
                         // On the right: actions for the current tab.
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if show_insert
-                                && top_action(
-                                    ui,
-                                    t("Insert"),
-                                    width_for(TopAction::Insert),
-                                )
-                                .clicked()
-                            {
-                                import_clicked = true;
-                            }
-                            if show_insert {
-                                ui.add_space(6.0);
-                            }
-                            if show_copy
-                                && top_action(ui, t("Copy"), width_for(TopAction::Copy)).clicked()
-                            {
-                                copy_clicked = true;
-                            }
-                            if show_copy {
-                                ui.add_space(6.0);
-                            }
-                            if show_reset
-                                && top_action(ui, t("Reset"), width_for(TopAction::Reset))
-                                    .clicked()
-                            {
-                                reset_clicked = true;
-                            }
-                            if show_reset {
-                                ui.add_space(6.0);
-                            }
-                            if show_save
-                                && top_action(
-                                    ui,
-                                    t("Save to Library"),
-                                    width_for(TopAction::Save),
-                                )
-                                .clicked()
-                            {
-                                save_clicked = true;
+                            for index in (0..actions.len()).rev() {
+                                let (kind, label) = actions[index];
+                                if top_action(ui, t(label), action_widths[index]).clicked() {
+                                    match kind {
+                                        TopAction::Insert => import_clicked = true,
+                                        TopAction::Save => save_clicked = true,
+                                        TopAction::SaveLibrary => save_library_clicked = true,
+                                        TopAction::Reset => reset_clicked = true,
+                                        TopAction::Copy => copy_clicked = true,
+                                    }
+                                }
+                                if index > 0 {
+                                    ui.add_space(6.0);
+                                }
                             }
                         });
                     });
@@ -4136,6 +4172,9 @@ impl SettingsApp {
             self.copy_current(ctx);
         }
         if save_clicked {
+            self.save_edited_preset(ctx);
+        }
+        if save_library_clicked {
             self.open_save_dialog();
         }
         if reset_clicked {
@@ -5021,9 +5060,14 @@ impl SettingsApp {
         }
 
         ui.add_space(10.0);
+        let hint = if self.editing_preset.is_some() {
+            t("Changes are applied to the overlay immediately; press Save to update the preset or Save to Library to create a new one.")
+        } else {
+            t("Changes are applied to the overlay immediately; press Save to Library to keep the preset.")
+        };
         ui.add(
             egui::Label::new(
-                egui::RichText::new(t("Changes are applied to the overlay immediately; press Save to Library to keep the preset."))
+                egui::RichText::new(hint)
                     .small()
                     .color(pal().muted_dim),
             )
@@ -5287,6 +5331,7 @@ impl SettingsApp {
         let mut theme_clicked: Option<Theme> = None;
         let mut language_clicked: Option<Language> = None;
         let mut renderer_clicked: Option<RenderBackend> = None;
+        let mut restart_clicked = false;
         let mut capture_clicked: Option<HotkeyField> = None;
         let mut hotkeys_changed = false;
         let mut check_updates = false;
@@ -5474,11 +5519,33 @@ impl SettingsApp {
                 )
                 .wrap(),
             );
+            if self.config.renderer != self.running_renderer {
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    if accent_button_sized(ui, t("Restart"), 132.0, 12.0).clicked() {
+                        restart_clicked = true;
+                    }
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(t(
+                                "Restart OverHUD to apply the selected renderer.",
+                            ))
+                            .small()
+                            .color(pal().muted),
+                        )
+                        .wrap(),
+                    );
+                });
+            }
         });
         if let Some(option) = renderer_clicked {
             self.config.renderer = option;
             self.persist_config_notify(ui.ctx());
             self.notify(ui.ctx(), t("Renderer changed. Restart OverHUD to apply."));
+        }
+        if restart_clicked {
+            self.restart_now(ui.ctx());
         }
 
         // --- Hotkeys -------------------------------------------------------
@@ -6236,6 +6303,9 @@ impl eframe::App for SettingsApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 ctx.request_repaint();
+            }
+            if request.restart {
+                self.restart_now(ctx);
             }
             if request.exit {
                 self.exiting = true;

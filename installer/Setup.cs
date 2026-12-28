@@ -24,6 +24,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -32,15 +33,15 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("OverHUD installer")]
 [assembly: AssemblyProduct("OverHUD")]
 [assembly: AssemblyCompany("OverHUD")]
-[assembly: AssemblyVersion("1.1.5.0")]
-[assembly: AssemblyFileVersion("1.1.5.0")]
+[assembly: AssemblyVersion("1.1.6.0")]
+[assembly: AssemblyFileVersion("1.1.6.0")]
 
 static class Program
 {
     public const string AppName = "OverHUD";
     public const string AppExe = "overhud.exe";
     public const string UninstallExe = "uninstall.exe";
-    public const string Version = "1.1.5";
+    public const string Version = "1.1.6";
     public const string RegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD";
     public const string PayloadResource = "OverHUDPayload";
     public const string AppProcessName = "overhud";
@@ -306,8 +307,11 @@ static class Installer
             CreateShortcut(DesktopShortcut, target, dir, Program.AppName);
         }
 
-        Report(status, "Registering the app…");
+        Report(status, "Registering the app...");
         WriteUninstallKey(dir, target, uninstaller);
+
+        Report(status, "Refreshing icons...");
+        RefreshShellIcons(dir, target, uninstaller);
 
         Report(status, "Done.");
         if (launch)
@@ -443,6 +447,98 @@ static class Installer
         shortcutType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
     }
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern void SHChangeNotify(int eventId, uint flags, string item1, string item2);
+
+    static string IconCacheKey(string path)
+    {
+        char[] chars = path.ToCharArray();
+        for (int i = 0; i < chars.Length; i++)
+        {
+            char c = chars[i];
+            bool plain = (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9');
+            if (!plain)
+            {
+                chars[i] = '_';
+            }
+        }
+        return new string(chars);
+    }
+
+    // After replacing overhud.exe in place, Windows can keep showing a generic
+    // icon in Start search / taskbar / Alt+Tab because its caches are keyed by
+    // the exe path. Drop the Search AppIconCache entries for this install and
+    // notify the shell so Explorer re-reads the embedded icon.
+    static void RefreshShellIcons(string dir, string target, string uninstaller)
+    {
+        try
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string cache = Path.Combine(
+                local,
+                @"Packages\Microsoft.Windows.Search_cw5n1h2txyewy\LocalState\AppIconCache");
+            if (Directory.Exists(cache))
+            {
+                string targetKey = IconCacheKey(target);
+                string uninstallerKey = IconCacheKey(uninstaller);
+                foreach (string file in Directory.GetFiles(cache, "*", SearchOption.AllDirectories))
+                {
+                    string name = Path.GetFileName(file);
+                    if (string.Equals(name, targetKey, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(name, uninstallerKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            File.Delete(file);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Cache cleanup is best-effort.
+        }
+
+        try
+        {
+            const uint SHCNF_PATHW = 0x0005;
+            const uint SHCNF_IDLIST = 0x0000;
+            const int SHCNE_UPDATEITEM = 0x00002000;
+            const int SHCNE_ASSOCCHANGED = 0x08000000;
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, target, null);
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Installer.StartMenuShortcut, null);
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Installer.DesktopShortcut, null);
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, uninstaller, null);
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, null, null);
+        }
+        catch
+        {
+        }
+
+        // Ask the shell to rebuild its icon cache without restarting Explorer.
+        try
+        {
+            string ie4uinit = Path.Combine(Environment.SystemDirectory, "ie4uinit.exe");
+            if (File.Exists(ie4uinit))
+            {
+                ProcessStartInfo info = new ProcessStartInfo(ie4uinit, "-show");
+                info.CreateNoWindow = true;
+                info.UseShellExecute = false;
+                info.WindowStyle = ProcessWindowStyle.Hidden;
+                Process.Start(info);
+            }
+        }
+        catch
+        {
+        }
+    }
+
     static void TryDeleteFile(string path)
     {
         try
@@ -493,6 +589,17 @@ sealed class SetupForm : Form
     public SetupForm(string defaultDir)
     {
         Text = "OverHUD Setup";
+        try
+        {
+            // Use the OverHUD logo embedded in the setup exe for the window,
+            // taskbar and Alt+Tab icon (WinForms otherwise shows a generic icon).
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        }
+        catch
+        {
+        }
+        ShowIcon = true;
+        ShowInTaskbar = true;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = true;

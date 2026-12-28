@@ -44,6 +44,9 @@ const RENDERER_ENV: &str = "CROSSHAIR_RENDERER";
 const SHOW_WINDOW_ARG: &str = "--show-window";
 /// Process marker for a process restarted because wgpu was unavailable.
 const FALLBACK_CHILD_ENV: &str = "OVERHUD_FALLBACK_CHILD";
+/// Process marker for a process started by Restart: it waits briefly for the
+/// previous instance to exit and release the single-instance mutex.
+const RESTART_CHILD_ENV: &str = "OVERHUD_RESTART_CHILD";
 
 fn main() -> anyhow::Result<()> {
     // Important to do this before creating windows so the overlay and egui
@@ -56,6 +59,16 @@ fn main() -> anyhow::Result<()> {
     // its parent still holds it until the child exits.
     let _single_instance = if is_fallback_child() {
         None
+    } else if is_restart_child() {
+        // The instance being replaced is still exiting: wait for its mutex.
+        match tray::acquire_single_instance_wait(std::time::Duration::from_secs(6)) {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                eprintln!("[tray] single instance check failed: {error:#}");
+                None
+            }
+        }
     } else {
         match tray::acquire_single_instance() {
             Ok(Some(guard)) => Some(guard),
@@ -186,6 +199,30 @@ fn is_fallback_child() -> bool {
         .unwrap_or(false)
 }
 
+/// Is this process the fresh copy started by "Restart"?
+fn is_restart_child() -> bool {
+    std::env::var(RESTART_CHILD_ENV)
+        .map(|value| value == "1")
+        .unwrap_or(false)
+}
+
+/// Starts a fresh OverHUD process with the saved settings (Restart button in
+/// Settings after a renderer change, and the tray "Restart" item). Renderer
+/// overrides of the current process are not inherited, and the child opens
+/// its settings window. The child waits for this process to exit and release
+/// the single-instance mutex, so the caller must close the window right after.
+pub fn spawn_restart_process() -> anyhow::Result<()> {
+    let exe = std::env::current_exe().context("could not determine the exe path")?;
+    std::process::Command::new(exe)
+        .arg(SHOW_WINDOW_ARG)
+        .env_remove(RENDERER_ENV)
+        .env_remove(FALLBACK_CHILD_ENV)
+        .env(RESTART_CHILD_ENV, "1")
+        .spawn()
+        .context("could not start the restarted OverHUD process")?;
+    Ok(())
+}
+
 /// Restarts the application with the OpenGL renderer (glow).
 fn relaunch_with_glow() -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("could not determine the exe path")?;
@@ -263,6 +300,7 @@ fn run_ui(
                 shared,
                 tx,
                 config,
+                backend,
                 start_hidden,
                 layout.zoom,
             )))

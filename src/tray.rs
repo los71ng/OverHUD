@@ -17,6 +17,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
@@ -32,12 +33,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
     GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsIconic, LoadCursorW, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
     SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, UnregisterClassW,
     GWLP_USERDATA, HICON, IDC_ARROW, LR_DEFAULTCOLOR, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
     MF_STRING, MSG, SM_CXSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE,
     WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 
 const TRAY_CLASS: &str = "OverHUDTrayWindowClass";
@@ -59,10 +60,12 @@ const CMD_HOTKEYS: u32 = 2;
 const CMD_TOGGLE: u32 = 3;
 const CMD_CYCLE: u32 = 4;
 const CMD_EXIT: u32 = 5;
+const CMD_RESTART: u32 = 6;
 
 const REQ_SHOW: u8 = 1;
 const REQ_HOTKEYS: u8 = 2;
 const REQ_EXIT: u8 = 4;
+const REQ_RESTART: u8 = 8;
 
 /// Request from the tray to the settings window. Multiple requests are OR-ed as bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,6 +73,7 @@ pub struct TrayRequest {
     pub show_window: bool,
     pub open_hotkeys: bool,
     pub exit: bool,
+    pub restart: bool,
 }
 
 /// Texts and names for the tray menu. Updated from the UI on every change
@@ -89,6 +93,7 @@ pub struct TraySnapshot {
     pub next_preset: String,
     pub open_window: String,
     pub open_hotkeys: String,
+    pub restart: String,
     pub exit: String,
     pub header: String,
 }
@@ -202,6 +207,7 @@ impl Tray {
             show_window: bits & (REQ_SHOW | REQ_HOTKEYS) != 0,
             open_hotkeys: bits & REQ_HOTKEYS != 0,
             exit: bits & REQ_EXIT != 0,
+            restart: bits & REQ_RESTART != 0,
         })
     }
 
@@ -319,6 +325,29 @@ pub fn acquire_single_instance() -> Result<Option<SingleInstanceGuard>> {
         }
     }
     Ok(None)
+}
+
+/// Like [`acquire_single_instance`], but waits up to `timeout` for the
+/// previous instance to exit and release the mutex. Used by a restart child
+/// process, which must not send "show window" to the instance it replaces.
+pub fn acquire_single_instance_wait(timeout: Duration) -> Result<Option<SingleInstanceGuard>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let name = wide(SINGLE_INSTANCE_NAME);
+        let mutex = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
+            .context("CreateMutexW(OverHUD.SingleInstance)")?;
+        let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if !already_exists {
+            return Ok(Some(SingleInstanceGuard(mutex)));
+        }
+        unsafe {
+            let _ = CloseHandle(mutex);
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -595,6 +624,11 @@ impl TrayThread {
         self.outer.wake_ui();
     }
 
+    fn request_restart(&self) {
+        self.outer.requests.fetch_or(REQ_RESTART, Ordering::AcqRel);
+        self.outer.wake_ui();
+    }
+
     fn request_exit(&self) {
         self.outer.requests.fetch_or(REQ_EXIT, Ordering::AcqRel);
         let hwnd = self.outer.main_hwnd.load(Ordering::Acquire);
@@ -659,6 +693,7 @@ impl TrayThread {
         append(MF_SEPARATOR, 0, "");
         append(MF_STRING, CMD_OPEN, &snapshot.open_window);
         append(MF_STRING, CMD_HOTKEYS, &snapshot.open_hotkeys);
+        append(MF_STRING, CMD_RESTART, &snapshot.restart);
         append(MF_SEPARATOR, 0, "");
         append(MF_STRING, CMD_EXIT, &snapshot.exit);
 
@@ -697,6 +732,7 @@ impl TrayThread {
                 apply_quick_action(&self.shared, &self.tx, QuickAction::CyclePreset);
                 self.update_tooltip();
             }
+            CMD_RESTART => self.request_restart(),
             CMD_EXIT => self.request_exit(),
             _ => {}
         }
@@ -761,16 +797,24 @@ fn run_tray(
         let class_name = wide(TRAY_CLASS);
         let title = wide(TRAY_TITLE);
 
-        let window_class = WNDCLASSW {
+        // The tray window and its class carry the app icon too, so every
+        // HWND owned by OverHUD resolves to the logo rather than a default icon.
+        let preferred = GetSystemMetrics(SM_CXSMICON);
+        let icon = icon_from_ico(ICON_BYTES, preferred.max(16)).context("tray icon")?;
+        let window_class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(tray_window_proc),
             hInstance: instance,
+            hIcon: icon,
+            hIconSm: icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             ..Default::default()
         };
-        if RegisterClassW(&window_class) == 0 {
+        if RegisterClassExW(&window_class) == 0 {
+            let _ = DestroyIcon(icon);
             bail!(
-                "RegisterClassW(tray): {}",
+                "RegisterClassExW(tray): {}",
                 std::io::Error::last_os_error()
             );
         }
@@ -792,20 +836,11 @@ fn run_tray(
             Ok(hwnd) => hwnd,
             Err(error) => {
                 let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), instance);
+                let _ = DestroyIcon(icon);
                 return Err(error).context("CreateWindowExW(tray)");
             }
         };
         outer.tray_hwnd.store(hwnd.0 as isize, Ordering::Release);
-
-        let preferred = GetSystemMetrics(SM_CXSMICON);
-        let icon = match icon_from_ico(ICON_BYTES, preferred.max(16)) {
-            Ok(icon) => icon,
-            Err(error) => {
-                let _ = DestroyWindow(hwnd);
-                let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), instance);
-                return Err(error).context("tray icon");
-            }
-        };
 
         let taskbar_created = RegisterWindowMessageW(PCWSTR(wide(TASKBAR_CREATED_NAME).as_ptr()));
         let show_message = RegisterWindowMessageW(PCWSTR(wide(SHOW_MESSAGE_NAME).as_ptr()));
@@ -911,6 +946,18 @@ mod tests {
         settings.presets = vec![first, second];
         settings.active_preset = None;
         settings
+    }
+
+    #[test]
+    fn tray_request_carries_restart() {
+        let tray = Tray::detached();
+        tray.inner.requests.fetch_or(REQ_RESTART, Ordering::AcqRel);
+        let request = tray.take_request().expect("request");
+        assert!(request.restart);
+        assert!(!request.exit);
+        assert!(!request.show_window);
+        assert!(!request.open_hotkeys);
+        assert!(tray.take_request().is_none());
     }
 
     #[test]
