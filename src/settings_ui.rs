@@ -55,8 +55,6 @@ const RAIL_NARROW: f32 = 78.0;
 const TOP_HEIGHT: f32 = 60.0;
 /// Minimum width of a library card (analogous to `minmax(280px, 1fr)`).
 const CARD_MIN_WIDTH: f32 = 280.0;
-/// Preferred preview scale in library cards.
-const CARD_PREVIEW_MAX_ZOOM: f32 = 2.2;
 /// Format version of copied crosshair parameters.
 const COPY_FORMAT: &str = "crosshair-overlay";
 const COPY_VERSION: u32 = 1;
@@ -893,23 +891,13 @@ fn preview_variant(crosshair: &Crosshair, borderless: bool) -> Crosshair {
     preview
 }
 
-/// Chooses the preview scale (pixels per unit) so the entire crosshair
-/// fits in the area, but is no larger than `max_zoom` (otherwise a small cross
-/// of 2×10 units would look like a dot).
-fn preview_zoom(crosshair: &Crosshair, width: f32, height: f32, max_zoom: f32) -> f32 {
-    let offset = if crosshair.offset.0.is_finite() {
-        crosshair.offset.0.abs()
-    } else {
-        0.0
-    }
-    .max(if crosshair.offset.1.is_finite() {
-        crosshair.offset.1.abs()
-    } else {
-        0.0
-    });
-    let extent = (crosshair.extent_units_with_animation() + offset).max(0.5);
-    let fit = (width.min(height) * 0.43) / extent;
-    fit.clamp(0.02, max_zoom)
+/// Physical pixels per arbitrary unit for every preview (Designer and library
+/// cards): exactly the same scale as the overlay on the primary monitor, so a
+/// crosshair is identical in the editor, in My Library and on screen.
+fn preview_px_per_unit() -> f32 {
+    overlay::primary_screen_info()
+        .map(|info| info.unit_scale)
+        .unwrap_or(1.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -4643,9 +4631,7 @@ impl SettingsApp {
         // scale and shown 1:1 in physical pixels, so the crosshair is the same
         // size in the preview and on screen. It never shrinks for large values:
         // anything beyond the preview canvas is simply clipped there.
-        let unit_scale = overlay::primary_screen_info()
-            .map(|info| info.unit_scale)
-            .unwrap_or(1.0);
+        let unit_scale = preview_px_per_unit();
         let zoom = if preview.width() > 8.0 && preview.height() > 8.0 {
             let ppp = ui.ctx().pixels_per_point().clamp(1.0, 3.0);
             let px_w = (preview.width() * ppp).round().max(16.0) as u32;
@@ -7602,8 +7588,9 @@ fn library_card(
                 let px_w = (rect.width() * ppp).round().max(16.0) as u32;
                 let px_h = (rect.height() * ppp).round().max(16.0) as u32;
                 let preview = preview_variant(&item.crosshair, borderless);
-                let zoom = preview_zoom(&preview, rect.width(), rect.height(), CARD_PREVIEW_MAX_ZOOM);
-                let px_per_unit = zoom * ppp;
+                // Same physical scale as the Designer preview and the overlay:
+                // the crosshair in My Library is identical to the editor one.
+                let px_per_unit = preview_px_per_unit();
                 let sig = preview_signature(&preview, "card", px_w, px_h, px_per_unit);
                 if slot.as_ref().map(|s| s.sig != sig).unwrap_or(true) {
                     if let Some(image) = render_preview_image(&preview, px_w, px_h, px_per_unit) {
@@ -8376,8 +8363,9 @@ mod tests {
     use super::{
         apply_simple_kind_to, art_auto_scale, base64_url_decode, base64_url_encode,
         convert_image_to_art, crosshair_from_value, decode_share_payload, encode_crosshair_payload,
-        extract_share_code, opacity_from_percent, opacity_percent, parse_import_text, preview_zoom,
-        simple_kind_of, unique_preset_name, LibraryState, SavedCrosshair, SimpleKind, ART_SIZE,
+        extract_share_code, opacity_from_percent, opacity_percent, parse_import_text,
+        preview_px_per_unit, render_preview_image, simple_kind_of, unique_preset_name,
+        LibraryState, SavedCrosshair, SimpleKind, ART_SIZE,
     };
     use crate::crosshair::{CrossShape, Crosshair, DotCfg, PixelArt};
     use crate::i18n::t;
@@ -8672,22 +8660,51 @@ mod tests {
     }
 
     #[test]
-    fn preview_zoom_fits_large_and_boosts_small() {
-        let small = Crosshair::default();
-        let small_zoom = preview_zoom(&small, 300.0, 300.0, 3.0);
-        assert!((small_zoom - 3.0).abs() < 1e-6, "{small_zoom}");
-
-        let mut huge = Crosshair::default();
-        if let Some(cross) = &mut huge.cross {
-            cross.len_top = 300.0;
-            cross.len_bottom = 300.0;
-            cross.len_left = 300.0;
-            cross.len_right = 300.0;
-            cross.gap = 100.0;
+    fn card_and_designer_previews_render_the_same_crosshair_size() {
+        let mut c = Crosshair::default();
+        c.outline = false;
+        c.bloom = 60.0;
+        if let Some(cross) = &mut c.cross {
+            cross.thickness = 2.0;
+            cross.gap = 4.0;
+            cross.len_top = 12.0;
+            cross.len_bottom = 12.0;
+            cross.len_left = 12.0;
+            cross.len_right = 12.0;
         }
-        let huge_zoom = preview_zoom(&huge, 300.0, 300.0, 3.0);
-        assert!(huge_zoom < 1.0, "{huge_zoom}");
-        assert!(huge_zoom > 0.02);
+        let scale = preview_px_per_unit();
+        // Library card preview canvas and Designer preview canvas (different
+        // aspect ratios, same physical scale and center).
+        let card = render_preview_image(&c, 313, 136, scale).expect("card preview");
+        let designer = render_preview_image(&c, 308, 386, scale).expect("designer preview");
+        let opaque_bbox = |image: &egui::ColorImage| -> (usize, usize) {
+            let (w, h) = (image.size[0], image.size[1]);
+            let mut min_x = usize::MAX;
+            let mut max_x = 0usize;
+            let mut min_y = usize::MAX;
+            let mut max_y = 0usize;
+            for y in 0..h {
+                for x in 0..w {
+                    if image.pixels[y * w + x].a() >= 180 {
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            (max_x - min_x + 1, max_y - min_y + 1)
+        };
+        let card_box = opaque_bbox(&card);
+        let designer_box = opaque_bbox(&designer);
+        assert!(card_box.0 > 10 && card_box.1 > 10, "card preview drawn: {card_box:?}");
+        // Canvas dimensions differ by a fraction of a pixel at the center, so
+        // the opaque bounding box may differ by one antialiasing pixel.
+        assert!(
+            (card_box.0 as i32 - designer_box.0 as i32).abs() <= 1
+                && (card_box.1 as i32 - designer_box.1 as i32).abs() <= 1,
+            "card {card_box:?} and Designer {designer_box:?} previews must show the same crosshair at the same size"
+        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0a84ff?style=flat-square&logo=windows&logoColor=white)](#)
 [![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust&logoColor=white)](#)
 [![egui](https://img.shields.io/badge/egui-0.29-ff5c7a?style=flat-square)](#)
-[![Version](https://img.shields.io/badge/version-1.1.9-00b894?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-1.2.0-00b894?style=flat-square)](#)
 
 <a href="#features">Features</a> ·
 <a href="#screenshots">Screenshots</a> ·
@@ -39,7 +39,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 * **Exact center at any resolution.** The overlay is a small transparent click-through window whose center matches the physical center of the primary monitor (including odd and custom resolutions such as 1365×769, 1366×768, 1600×900, 3440×1440). When the resolution or DPI changes (`WM_DISPLAYCHANGE`, `WM_DPICHANGED`), the layout is recalculated automatically.
 * **Not pixels, but arbitrary units (u).** 1 u = 1 px on a screen 1080 px tall; at 1440p that is 1.33 px, at 4K — 2 px, at 720p — 0.67 px. The crosshair scales proportionally to screen height and looks the same at every resolution.
 * **High-quality rendering.** Vector rendering with tiny-skia, anti-aliasing, and supersampling up to 3×3 samples per pixel — arms stay smooth even at fractional scales (1366×768 → 0.711 u/px) and at 720p.
-* **Live WYSIWYG editor.** The preview in Designer and library cards is drawn with the same code (`Crosshair::draw_at`) as the overlay: color, brightness, bloom, gap, arms, and opacity match the screen, and every change is applied to the overlay immediately. The Designer preview uses the same physical scale as the overlay on the primary monitor (1 unit = the same number of screen pixels — e.g. 0.83 px at 1600×900, 1 px at 1080p), so the crosshair is exactly the same size in the preview and on screen. The scale never depends on the crosshair values, so making any value larger never shrinks the preview (very large crosshairs are clipped by the preview canvas, while the overlay still shows them in full). In the wide layout the preview is a sticky column: when you scroll the editor down, it follows the viewport and stays visible next to the controls.
+* **Live WYSIWYG editor.** The preview in Designer and in My Library cards is drawn with the same code (`Crosshair::draw_at`) as the overlay: color, brightness, bloom, gap, arms, and opacity match the screen, and every change is applied to the overlay immediately. Both the Designer preview and the library card previews use the same physical scale as the overlay on the primary monitor (1 unit = the same number of screen pixels — e.g. 0.83 px at 1600×900, 1 px at 1080p), so the crosshair is exactly the same size in My Library, in the editor and on screen. The scale never depends on the crosshair values, so making any value larger never shrinks the preview (very large crosshairs are clipped by the preview canvas, while the overlay still shows them in full). In the wide layout the Designer preview is a sticky column: when you scroll the editor down, it follows the viewport and stays visible next to the controls.
 * **T-cross.** A horizontal bar through the center with a stem going down — like the letter “T”, not an upside-down “⊥”; the stem is balanced (it reaches down as far as the bar reaches sideways), and it looks the same in the preview, the library and the overlay.
 * **Crosshair animation.** Designer has a single **Animation** Off/On toggle: a smooth gap pulse on shot (global mouse hook); `on_shot`, `shot_gap`, and `shot_ms` are stored in the preset and work in both the preview and the overlay. A regular cross and a ring animate; the T-cross, dot and pixel art stay static. For crosshairs that cannot animate (T-cross, dot, pixel art) the whole Animation section is hidden. Clicking the preview tests the pulse.
 * **Crosshair position mode.** Settings → **Crosshair position** → **Change position** shrinks the window into a small always-on-top bar at the top of the screen and lets you place the crosshair anywhere: it follows the mouse cursor over the desktop, and when the cursor is over the bar it stays put so you can type exact **X / Y** coordinates in screen pixels (the fields show the monitor resolution, e.g. 1600 × 900). **Save** stores the position with the current crosshair, **Reset** returns it to the screen centre, **Cancel** (or Esc) restores everything. Saving a position turns Borderless Windowed mode off, because that mode always keeps the crosshair centred.
@@ -58,7 +58,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 
 ### 🪟 Window, tray, and startup
 
-* **Installer (setup).** `OverHUD-Setup-1.1.9.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.9.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
+* **Installer (setup).** `OverHUD-Setup-1.2.0.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.2.0.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
 * **The OverHUD logo is used everywhere.** The icon is embedded in `overhud.exe` and `uninstall.exe`, in the Start menu and desktop shortcuts, in the tray, on every application window (settings window and installer, including Alt+Tab and the taskbar), and in the executable itself. The installer also refreshes the Windows shell and Search icon caches, so an in-place upgrade replaces a previously cached generic icon.
 * **Tray and single instance.** After installation the app lives in the system tray with its own icon. The first launch opens the settings window; subsequent launches start directly in the tray, and running the exe again does not create a second instance — it wakes the already running window. The tray menu shows the active crosshair name and quick actions: hide/show overlay, next preset, open settings/hotkeys, restart, exit.
 * **Modern interface.** Dark (“aurora”) and light (“porcelain”) themes with automatic switching of all elements. Cards with 16 px rounding, soft shadows, and a top highlight; smooth radial glow without banding; accent pill headings; chip buttons with hover and press feedback (10 px rounding); smooth sliders, toggles, and switches. The theme changes on the fly without restarting and without renderer crashes. Modal dialogs dim the background and block clicks from reaching the window underneath.
@@ -90,13 +90,13 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 <a id="install"></a>
 ## 📦 Installation
 
-Run `OverHUD-Setup-1.1.9.exe`:
+Run `OverHUD-Setup-1.2.0.exe`:
 
 * the default installation folder is `%LOCALAPPDATA%\Programs\OverHUD`;
 * Start menu and desktop shortcuts are created;
 * an entry is written to the registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD`) for uninstalling via “Apps & features”;
 * `uninstall.exe` in the installation folder removes the app, shortcuts, and registry entry (settings in `%APPDATA%\crosshair-overlay` remain);
-* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.9.exe /S /R` relaunch OverHUD after installation.
+* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.2.0.exe /S /R` relaunch OverHUD after installation.
 
 On first launch the settings window opens; on later launches the app stays in the tray. You can open the window from the tray icon menu or by launching `overhud.exe` again.
 
@@ -106,7 +106,7 @@ On first launch the settings window opens; on later launches the app stays in th
 powershell -ExecutionPolicy Bypass -File .\build-setup.ps1
 ```
 
-The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.9.exe` (no portable build is produced).
+The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.2.0.exe` (no portable build is produced).
 
 ---
 
@@ -367,6 +367,7 @@ All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`
 * sliders: number formatting without forced trailing zeros (Extended up to 4 decimal places, Simple up to 1);
 * T-cross: bar and stem orientation, difference from upside-down “⊥”;
 * overlay window layout: global crosshair center = monitor center at all resolutions, even window side, non-zero monitor origin, offset, size clamp;
+* previews: a library card preview (wide short canvas) and the Designer preview (tall canvas) draw the same crosshair at exactly the same pixel size, using the overlay's unit scale;
 * bloom: a soft symmetric halo appears outside the shape only when `bloom > 0`, fades with distance and strength, the core stays opaque, the reserved extent grows for the glow, `bloom` is clamped to 0..100, and the glow follows the animated (shot pulse) pose;
 * brightness, gap, independent arm lengths, rounded caps, outline;
 * pixel art: symmetry, serialization, old `art` without `pixel_size`;
