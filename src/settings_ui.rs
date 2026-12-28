@@ -3264,7 +3264,9 @@ impl SettingsApp {
                 self.push_overlay_settings();
                 self.autosave_config();
                 self.close_import_dialog();
-                self.view = ViewState::Designer;
+                // Keep the current tab (import is started from My Library):
+                // the parameters are applied to the overlay, but the user is
+                // not thrown over to Designer.
                 self.notify_card(
                     ctx,
                     tf("Imported «{}»", &[&name]),

@@ -12,7 +12,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0a84ff?style=flat-square&logo=windows&logoColor=white)](#)
 [![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust&logoColor=white)](#)
 [![egui](https://img.shields.io/badge/egui-0.29-ff5c7a?style=flat-square)](#)
-[![Version](https://img.shields.io/badge/version-1.1.6-00b894?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-1.1.7-00b894?style=flat-square)](#)
 
 <a href="#features">Features</a> ·
 <a href="#screenshots">Screenshots</a> ·
@@ -57,7 +57,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 
 ### 🪟 Window, tray, and startup
 
-* **Installer (setup).** `OverHUD-Setup-1.1.6.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.6.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
+* **Installer (setup).** `OverHUD-Setup-1.1.7.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.7.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
 * **The OverHUD logo is used everywhere.** The icon is embedded in `overhud.exe` and `uninstall.exe`, in the Start menu and desktop shortcuts, in the tray, on every application window (settings window and installer, including Alt+Tab and the taskbar), and in the executable itself. The installer also refreshes the Windows shell and Search icon caches, so an in-place upgrade replaces a previously cached generic icon.
 * **Tray and single instance.** After installation the app lives in the system tray with its own icon. The first launch opens the settings window; subsequent launches start directly in the tray, and running the exe again does not create a second instance — it wakes the already running window. The tray menu shows the active crosshair name and quick actions: hide/show overlay, next preset, open settings/hotkeys, restart, exit.
 * **Modern interface.** Dark (“aurora”) and light (“porcelain”) themes with automatic switching of all elements. Cards with 16 px rounding, soft shadows, and a top highlight; smooth radial glow without banding; accent pill headings; chip buttons with hover and press feedback (10 px rounding); smooth sliders, toggles, and switches. The theme changes on the fly without restarting and without renderer crashes. Modal dialogs dim the background and block clicks from reaching the window underneath.
@@ -89,13 +89,13 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 <a id="install"></a>
 ## 📦 Installation
 
-Run `OverHUD-Setup-1.1.6.exe`:
+Run `OverHUD-Setup-1.1.7.exe`:
 
 * the default installation folder is `%LOCALAPPDATA%\Programs\OverHUD`;
 * Start menu and desktop shortcuts are created;
 * an entry is written to the registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD`) for uninstalling via “Apps & features”;
 * `uninstall.exe` in the installation folder removes the app, shortcuts, and registry entry (settings in `%APPDATA%\crosshair-overlay` remain);
-* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.6.exe /S /R` relaunch OverHUD after installation.
+* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.7.exe /S /R` relaunch OverHUD after installation.
 
 On first launch the settings window opens; on later launches the app stays in the tray. You can open the window from the tray icon menu or by launching `overhud.exe` again.
 
@@ -105,7 +105,7 @@ On first launch the settings window opens; on later launches the app stays in th
 powershell -ExecutionPolicy Bypass -File .\build-setup.ps1
 ```
 
-The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.6.exe` (no portable build is produced).
+The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.7.exe` (no portable build is produced).
 
 ---
 
@@ -300,7 +300,7 @@ When the app exits, the current crosshair is saved to the active profile in `con
   * a bare `Crosshair` object;
   * an old flat preset (`kind`, `thickness`, `gap`, `length`, `color`…);
   * old Share links (`https://…/?d=<base64>`) and plain base64 code.
-* After import, the settings are applied to the overlay immediately and opened in Designer.
+* After import, the settings are applied to the overlay immediately; the current tab (My Library) stays open — importing parameters does not throw you into Designer.
 
 ---
 
