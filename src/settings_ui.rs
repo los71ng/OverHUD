@@ -55,8 +55,6 @@ const RAIL_NARROW: f32 = 78.0;
 const TOP_HEIGHT: f32 = 60.0;
 /// Minimum width of a library card (analogous to `minmax(280px, 1fr)`).
 const CARD_MIN_WIDTH: f32 = 280.0;
-/// Preferred Designer preview scale: 3 pixels per unit.
-const PREVIEW_MAX_ZOOM: f32 = 3.0;
 /// Preferred preview scale in library cards.
 const CARD_PREVIEW_MAX_ZOOM: f32 = 2.2;
 /// Format version of copied crosshair parameters.
@@ -4553,21 +4551,15 @@ impl SettingsApp {
             let settings_width = (ui.available_width() - preview_width - gap).max(0.0);
             let preview_height = 460.0;
 
-            // The two columns below sit next to each other with no automatic
-            // gap (the gap is added explicitly). The controls card must get
-            // the normal item spacing back, otherwise every chip, button and
-            // checkbox inside it would touch its neighbour.
+            // The controls card must get the normal item spacing, otherwise
+            // every chip, button and checkbox inside it would touch its
+            // neighbour. The left column is reserved here; the preview itself
+            // is drawn afterwards so it can stick to the scrolling viewport.
+            let viewport_clip = ui.clip_rect();
             let card_spacing_x = ui.spacing().item_spacing.x;
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(preview_width, preview_height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        self.designer_preview(ui, preview_width, preview_height);
-                    },
-                );
-                ui.add_space(gap);
+                ui.add_space(preview_width + gap);
                 ui.allocate_ui_with_layout(
                     egui::vec2(settings_width, preview_height),
                     egui::Layout::top_down(egui::Align::Min),
@@ -4578,6 +4570,26 @@ impl SettingsApp {
                     },
                 );
             });
+            let row_rect = row.response.rect;
+            // Sticky preview: at the top of the page it sits level with the
+            // controls; when the page is scrolled down it follows the viewport
+            // (goes down with the content) instead of disappearing above it.
+            let sticky_top = (viewport_clip.top() + 2.0).max(row_rect.top());
+            let sticky_top =
+                sticky_top.min((row_rect.bottom() - preview_height).max(row_rect.top()));
+            let preview_rect = egui::Rect::from_min_size(
+                egui::pos2(row_rect.left(), sticky_top),
+                egui::vec2(preview_width, preview_height),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(preview_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                |ui| {
+                    ui.set_clip_rect(viewport_clip);
+                    self.designer_preview(ui, preview_width, preview_height);
+                },
+            );
         }
 
         self.after_crosshair_change(before);
@@ -4626,12 +4638,19 @@ impl SettingsApp {
             shown.offset = (0.0, 0.0);
         }
 
+        // The overlay draws 1 unit = `unit_scale` physical pixels on the
+        // primary monitor. The preview is rendered at exactly the same physical
+        // scale and shown 1:1 in physical pixels, so the crosshair is the same
+        // size in the preview and on screen. It never shrinks for large values:
+        // anything beyond the preview canvas is simply clipped there.
+        let unit_scale = overlay::primary_screen_info()
+            .map(|info| info.unit_scale)
+            .unwrap_or(1.0);
         let zoom = if preview.width() > 8.0 && preview.height() > 8.0 {
             let ppp = ui.ctx().pixels_per_point().clamp(1.0, 3.0);
             let px_w = (preview.width() * ppp).round().max(16.0) as u32;
             let px_h = (preview.height() * ppp).round().max(16.0) as u32;
-            let zoom_pts = preview_zoom(&self.crosshair, preview.width(), preview.height(), PREVIEW_MAX_ZOOM);
-            let px_per_unit = zoom_pts * ppp;
+            let px_per_unit = unit_scale;
             let sig = preview_signature(&shown, "designer", px_w, px_h, px_per_unit);
 
             let needs_render = self
@@ -4680,15 +4699,15 @@ impl SettingsApp {
                     with_alpha(pal().glow, if dark { 70 } else { 56 }),
                 ),
             );
-            zoom_pts
+            unit_scale
         } else {
-            PREVIEW_MAX_ZOOM
+            unit_scale
         };
 
         painter.text(
             egui::pos2(card_rect.center().x, card_rect.bottom() - 19.0),
             egui::Align2::CENTER_CENTER,
-            tf("Preview · ×{} · 1 unit = 1 px at 1080p", &[&format!("{zoom:.1}")]),
+            tf("Preview · ×{} · 1 unit = 1 px at 1080p", &[&format!("{zoom:.2}")]),
             egui::FontId::proportional(10.5),
             pal().muted,
         );
@@ -5177,6 +5196,24 @@ impl SettingsApp {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(t("Brightness 100 % — the picked color as is; lower — darker, higher — lighter."))
+                    .small()
+                    .color(pal().muted_dim),
+            )
+            .wrap(),
+        );
+
+        let mut bloom = if self.crosshair.bloom.is_finite() {
+            self.crosshair.bloom.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        if slider_row(ui, t("Bloom"), &mut bloom, 0.0..=100.0, precision, "%") {
+            self.crosshair.bloom = bloom;
+        }
+        ui.add_space(3.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(t("Bloom adds a soft glow around the crosshair; 0 % turns it off."))
                     .small()
                     .color(pal().muted_dim),
             )

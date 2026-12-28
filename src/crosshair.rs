@@ -47,6 +47,10 @@ pub const MAX_OVERLAY_SIDE: i32 = 2048;
 /// Maximum number of pixels in the temporary supersampling buffer.
 /// Limits memory and render time for large crosshairs and 4K/8K.
 const MAX_SUPERSAMPLE_PIXELS: u32 = 1_400_000;
+/// Extra room (in arbitrary units) reserved around the crosshair when bloom
+/// is enabled, so the soft glow is never clipped by the overlay window or the
+/// preview texture.
+pub const BLOOM_EXTENT_UNITS: f32 = 14.0;
 
 /// Default color — red, fully opaque.
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -514,6 +518,10 @@ pub struct Crosshair {
     /// Outline thickness in arbitrary units, 0..10.
     #[serde(default = "default_outline_thickness")]
     pub outline_thickness: f32,
+    /// Bloom (soft glow around the crosshair) strength in percent, 0..100.
+    /// 0 turns bloom off.
+    #[serde(default)]
+    pub bloom: f32,
     #[serde(default)]
     pub dot: Option<DotCfg>,
     #[serde(default = "default_cross")]
@@ -567,6 +575,7 @@ impl Default for Crosshair {
             outline: default_outline_enabled(),
             outline_color: default_outline_color(),
             outline_thickness: default_outline_thickness(),
+            bloom: 0.0,
             dot: None,
             cross: Some(CrossCfg::default()),
             ring: None,
@@ -603,6 +612,11 @@ impl Crosshair {
             self.outline_thickness.clamp(0.0, 10.0)
         } else {
             default_outline_thickness()
+        };
+        self.bloom = if self.bloom.is_finite() {
+            self.bloom.clamp(0.0, 100.0)
+        } else {
+            0.0
         };
         if let Some(dot) = &mut self.dot {
             dot.radius = sane(dot.radius).clamp(0.0, 400.0);
@@ -755,6 +769,11 @@ impl Crosshair {
             }
         }
 
+        // Bloom adds a soft halo outside the shapes; reserve room for it so
+        // the overlay window and preview textures never cut the glow off.
+        if max > 0.0 && self.bloom.is_finite() && self.bloom > 0.0 {
+            max += BLOOM_EXTENT_UNITS;
+        }
         max
     }
 
@@ -821,6 +840,27 @@ impl Crosshair {
         let sub_scale = scale * ss as f32;
 
         self.draw_layers(&mut sub, sub_cx, sub_cy, sub_scale);
+
+        // Bloom: a blurred copy of the rendered layers is composited under
+        // the crisp crosshair, so the shapes get a soft glowing halo.
+        let bloom = if self.bloom.is_finite() {
+            self.bloom.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        if bloom > 0.0 {
+            composite_bloom(
+                target,
+                &sub,
+                bx0,
+                by0,
+                region_w,
+                region_h,
+                ss,
+                scale,
+                bloom / 100.0,
+            );
+        }
 
         composite_downsampled(target, &sub, bx0, by0, region_w, region_h, ss);
     }
@@ -1293,6 +1333,205 @@ fn fill_circle(
     }
 }
 
+/// Blurs the rendered layers and composites a soft glow under the crisp
+/// crosshair. The glow is built at a reduced resolution for large regions.
+#[allow(clippy::too_many_arguments)]
+fn composite_bloom(
+    target: &mut Pixmap,
+    sub: &Pixmap,
+    x0: i32,
+    y0: i32,
+    width: u32,
+    height: u32,
+    ss: u32,
+    scale: f32,
+    strength: f32,
+) {
+    if ss == 0 || width == 0 || height == 0 || x0 < 0 || y0 < 0 || strength <= 0.0 {
+        return;
+    }
+    let max_dim = width.max(height);
+    let ds: u32 = if max_dim > 720 {
+        4
+    } else if max_dim > 300 {
+        2
+    } else {
+        1
+    };
+    let gw = ((width + ds - 1) / ds) as usize;
+    let gh = ((height + ds - 1) / ds) as usize;
+    let sw = sub.width() as usize;
+    let sh = sub.height() as usize;
+    let data = sub.data();
+    let mut glow = vec![[0.0f32; 4]; gw * gh];
+
+    // Downsample the supersampled layers into premultiplied RGBA values.
+    for gy in 0..gh {
+        let py0 = gy * ds as usize;
+        let py1 = ((gy + 1) * ds as usize).min(height as usize);
+        for gx in 0..gw {
+            let px0 = gx * ds as usize;
+            let px1 = ((gx + 1) * ds as usize).min(width as usize);
+            let mut sum = [0u32; 4];
+            let mut count = 0u32;
+            for py in py0..py1 {
+                for px in px0..px1 {
+                    for sy in 0..ss as usize {
+                        let row = (py * ss as usize + sy) * sw;
+                        if row >= sw * sh {
+                            continue;
+                        }
+                        for sx in 0..ss as usize {
+                            let si = (row + px * ss as usize + sx) * 4;
+                            if si + 3 >= data.len() {
+                                continue;
+                            }
+                            sum[0] += data[si] as u32;
+                            sum[1] += data[si + 1] as u32;
+                            sum[2] += data[si + 2] as u32;
+                            sum[3] += data[si + 3] as u32;
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            if count > 0 {
+                let inv = 1.0 / (count as f32 * 255.0);
+                glow[gy * gw + gx] = [
+                    sum[0] as f32 * inv,
+                    sum[1] as f32 * inv,
+                    sum[2] as f32 * inv,
+                    sum[3] as f32 * inv,
+                ];
+            }
+        }
+    }
+
+    // Blur radius follows the render scale, so the glow has the same size
+    // relative to the crosshair on the overlay and on zoomed previews.
+    let radius_px = (5.0 * scale).clamp(1.5, 28.0);
+    let r = ((radius_px / ds as f32).round() as i32).max(1);
+    for _ in 0..2 {
+        box_blur_rgba(&mut glow, gw, gh, r);
+    }
+
+    let tgt_w = target.width() as usize;
+    let tgt_h = target.height() as usize;
+    let tgt = target.data_mut();
+    let gain = strength * 1.4;
+    for py in 0..height as usize {
+        let ty = y0 as usize + py;
+        if ty >= tgt_h {
+            break;
+        }
+        for px in 0..width as usize {
+            let tx = x0 as usize + px;
+            if tx >= tgt_w {
+                break;
+            }
+            // Bilinear sample from the (possibly downsampled) glow buffer.
+            let fx = ((px as f32 + 0.5) / ds as f32 - 0.5).clamp(0.0, (gw - 1) as f32);
+            let fy = ((py as f32 + 0.5) / ds as f32 - 0.5).clamp(0.0, (gh - 1) as f32);
+            let gx0 = fx.floor() as usize;
+            let gy0 = fy.floor() as usize;
+            let gx1 = (gx0 + 1).min(gw - 1);
+            let gy1 = (gy0 + 1).min(gh - 1);
+            let mix_x = fx - gx0 as f32;
+            let mix_y = fy - gy0 as f32;
+            let mut src = [0.0f32; 4];
+            for c in 0..4 {
+                let top = glow[gy0 * gw + gx0][c] * (1.0 - mix_x)
+                    + glow[gy0 * gw + gx1][c] * mix_x;
+                let bottom = glow[gy1 * gw + gx0][c] * (1.0 - mix_x)
+                    + glow[gy1 * gw + gx1][c] * mix_x;
+                src[c] = (top * (1.0 - mix_y) + bottom * mix_y) * gain;
+            }
+            src[3] = src[3].clamp(0.0, 1.0);
+            let alpha = src[3];
+            for channel in 0..3 {
+                src[channel] = src[channel].clamp(0.0, alpha);
+            }
+            if src[3] <= 1.0 / 512.0 && src[0] + src[1] + src[2] <= 1.0 / 512.0 {
+                continue;
+            }
+            let di = (ty * tgt_w + tx) * 4;
+            let inv = 1.0 - src[3];
+            for c in 0..3 {
+                let dst = tgt[di + c] as f32 / 255.0;
+                tgt[di + c] = ((src[c] + dst * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+            let dst_a = tgt[di + 3] as f32 / 255.0;
+            tgt[di + 3] = ((src[3] + dst_a * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+    }
+}
+
+/// In-place separable box blur of a premultiplied RGBA buffer with zero
+/// borders. Two calls approximate a smooth Gaussian-like bloom falloff.
+fn box_blur_rgba(buf: &mut [[f32; 4]], w: usize, h: usize, radius: i32) {
+    if radius <= 0 || w == 0 || h == 0 {
+        return;
+    }
+    let r = radius as usize;
+    let win = (2 * r + 1) as f32;
+    let mut tmp = vec![[0.0f32; 4]; w * h];
+
+    // Horizontal pass: buf -> tmp.
+    for y in 0..h {
+        let row = y * w;
+        let mut sum = [0.0f32; 4];
+        for i in 0..=r.min(w - 1) {
+            let p = buf[row + i];
+            for c in 0..4 {
+                sum[c] += p[c];
+            }
+        }
+        for x in 0..w {
+            tmp[row + x] = [sum[0] / win, sum[1] / win, sum[2] / win, sum[3] / win];
+            if x >= r {
+                let p = buf[row + x - r];
+                for c in 0..4 {
+                    sum[c] -= p[c];
+                }
+            }
+            let add = x + r + 1;
+            if add < w {
+                let p = buf[row + add];
+                for c in 0..4 {
+                    sum[c] += p[c];
+                }
+            }
+        }
+    }
+
+    // Vertical pass: tmp -> buf.
+    for x in 0..w {
+        let mut sum = [0.0f32; 4];
+        for i in 0..=r.min(h - 1) {
+            let p = tmp[i * w + x];
+            for c in 0..4 {
+                sum[c] += p[c];
+            }
+        }
+        for y in 0..h {
+            buf[y * w + x] = [sum[0] / win, sum[1] / win, sum[2] / win, sum[3] / win];
+            if y >= r {
+                let p = tmp[(y - r) * w + x];
+                for c in 0..4 {
+                    sum[c] -= p[c];
+                }
+            }
+            let add = y + r + 1;
+            if add < h {
+                let p = tmp[add * w + x];
+                for c in 0..4 {
+                    sum[c] += p[c];
+                }
+            }
+        }
+    }
+}
+
 /// Averages the supersampled buffer `sub` into the target `target` region
 /// and composites the result using source-over (data is premultiplied).
 fn composite_downsampled(
@@ -1721,6 +1960,113 @@ mod tests {
         art.set(16, 16, true);
         c.art = Some(art);
         assert_eq!(c.extent_units(), 16.0 * 2.0 + 0.5);
+    }
+
+    #[test]
+    fn bloom_adds_a_symmetric_halo_and_is_clamped() {
+        let mut c = Crosshair::default();
+        c.outline = false;
+        c.cross = None;
+        c.dot = Some(DotCfg {
+            radius: 2.0,
+            color: [255, 255, 255, 255],
+        });
+        assert_eq!(c.bloom, 0.0);
+        let base_extent = c.extent_units();
+
+        let mut plain = Pixmap::new(96, 96).expect("pixmap");
+        c.draw_at(&mut plain, 48.0, 48.0, 1.0);
+        let alpha_plain = |x: usize, y: usize| plain.data()[(y * 96 + x) * 4 + 3];
+        assert_eq!(alpha_plain(54, 48), 0, "no halo without bloom");
+
+        c.bloom = 100.0;
+        assert!(c.extent_units() >= base_extent + BLOOM_EXTENT_UNITS - 0.01);
+        let mut glow = Pixmap::new(96, 96).expect("pixmap");
+        c.draw_at(&mut glow, 48.0, 48.0, 1.0);
+        let alpha = |x: usize, y: usize| glow.data()[(y * 96 + x) * 4 + 3];
+        assert_eq!(alpha(48, 48), 255, "core stays opaque");
+        let halo = alpha(54, 48);
+        assert!(halo > 0, "bloom must draw a halo outside the dot");
+        let near = alpha(53, 48);
+        let far = alpha(62, 48);
+        assert!(near > far, "halo fades with distance: near={near} far={far}");
+        // The dot is centered on the pixel boundary at 48.0, so pixel 54
+        // (center 54.5) mirrors pixel 41 (center 41.5).
+        assert!(
+            (alpha(54, 48) as i32 - alpha(41, 48) as i32).abs() <= 1,
+            "bloom must be symmetric around the center: {} vs {}",
+            alpha(54, 48),
+            alpha(41, 48)
+        );
+
+        c.bloom = 40.0;
+        let mut soft = Pixmap::new(96, 96).expect("pixmap");
+        c.draw_at(&mut soft, 48.0, 48.0, 1.0);
+        let soft_halo = soft.data()[(48 * 96 + 54) * 4 + 3];
+        assert!(soft_halo > 0 && soft_halo < halo, "soft={soft_halo} halo={halo}");
+
+        let mut broken = c;
+        broken.bloom = 999.0;
+        assert_eq!(broken.sanitized().bloom, 100.0);
+        broken.bloom = f32::NAN;
+        assert_eq!(broken.sanitized().bloom, 0.0);
+    }
+
+    #[test]
+    fn bloom_follows_animation_pose_without_being_lost() {
+        let mut c = Crosshair::default();
+        c.outline = false;
+        c.bloom = 80.0;
+        c.animation.on_shot = true;
+        c.animation.shot_gap = 12.0;
+        c.animation.shot_ms = 140.0;
+        if let Some(cross) = &mut c.cross {
+            cross.thickness = 2.0;
+            cross.gap = 3.0;
+            cross.len_top = 10.0;
+            cross.len_bottom = 10.0;
+            cross.len_left = 10.0;
+            cross.len_right = 10.0;
+        }
+        let rest = c.posed(AnimPose::REST);
+        assert_eq!(rest.bloom, 80.0);
+        let rest_extent = rest.extent_units();
+
+        let pose = AnimPose {
+            gap_extra: c.animation.shot_gap,
+            ..AnimPose::REST
+        };
+        let posed = c.posed(pose);
+        assert_eq!(posed.bloom, 80.0, "the pose keeps the bloom setting");
+        let animated_extent = posed.extent_units();
+        assert!(
+            animated_extent > rest_extent,
+            "animated={animated_extent} rest={rest_extent}"
+        );
+        assert!(c.extent_units_with_animation() + 1e-3 >= animated_extent);
+
+        let gap = 3.0 + c.animation.shot_gap;
+        let arm_end_y = 110.0 - gap - 10.0; // top edge of the top arm
+        let mid_y = (110.0 - gap - 5.0) as usize;
+        let halo_y = (arm_end_y - 3.0) as usize;
+        let mut pm = Pixmap::new(220, 220).expect("pixmap");
+        posed.draw_at(&mut pm, 110.0, 110.0, 1.0);
+        let alpha = |pm: &Pixmap, x: usize, y: usize| pm.data()[(y * 220 + x) * 4 + 3];
+        assert_eq!(alpha(&pm, 110, mid_y), 255, "arm moved with the animation");
+        assert!(
+            alpha(&pm, 110, halo_y) > 0,
+            "bloom halo must follow the animated arm"
+        );
+
+        let mut no_bloom = posed;
+        no_bloom.bloom = 0.0;
+        let mut plain = Pixmap::new(220, 220).expect("pixmap");
+        no_bloom.draw_at(&mut plain, 110.0, 110.0, 1.0);
+        assert_eq!(
+            alpha(&plain, 110, halo_y),
+            0,
+            "without bloom the probe pixel is outside the shape"
+        );
     }
 
     #[test]

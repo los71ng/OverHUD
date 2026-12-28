@@ -50,16 +50,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, LoadImageW,
-    PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FindWindowW, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, KillTimer,
+    LoadCursorW, LoadImageW, PostMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassExW,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
     UnhookWindowsHookEx, UnregisterClassW, UpdateLayeredWindow, GWLP_USERDATA, HHOOK, HICON,
     HWND_TOPMOST, IDC_ARROW, IMAGE_ICON, LR_SHARED, MSG, SM_CXICON, SM_CXSCREEN, SM_CXSMICON,
     SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, ULW_ALPHA, WH_MOUSE_LL, WM_APP,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_QUIT,
-    WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
+    WM_QUIT, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const CLASS_NAME: &str = "OverHUDWindowClass";
@@ -1251,6 +1251,20 @@ unsafe extern "system" fn window_proc(
             if !state.is_null() {
                 if let Err(error) = (*state).refresh() {
                     eprintln!("[overlay] update: {error:#}");
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            // The click-through overlay can cover the settings window (large
+            // crosshair or bloom). Windows delivers wheel input to the window
+            // under the cursor, so forward it to the OverHUD settings window;
+            // scrolling in Designer keeps working everywhere on the window.
+            let class = wide("Window Class");
+            let title = wide("OverHUD");
+            if let Ok(main) = FindWindowW(PCWSTR(class.as_ptr()), PCWSTR(title.as_ptr())) {
+                if !main.0.is_null() {
+                    let _ = PostMessageW(main, WM_MOUSEWHEEL, wparam, lparam);
                 }
             }
             LRESULT(0)

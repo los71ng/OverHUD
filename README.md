@@ -12,7 +12,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0a84ff?style=flat-square&logo=windows&logoColor=white)](#)
 [![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust&logoColor=white)](#)
 [![egui](https://img.shields.io/badge/egui-0.29-ff5c7a?style=flat-square)](#)
-[![Version](https://img.shields.io/badge/version-1.1.8-00b894?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-1.1.9-00b894?style=flat-square)](#)
 
 <a href="#features">Features</a> ·
 <a href="#screenshots">Screenshots</a> ·
@@ -39,7 +39,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 * **Exact center at any resolution.** The overlay is a small transparent click-through window whose center matches the physical center of the primary monitor (including odd and custom resolutions such as 1365×769, 1366×768, 1600×900, 3440×1440). When the resolution or DPI changes (`WM_DISPLAYCHANGE`, `WM_DPICHANGED`), the layout is recalculated automatically.
 * **Not pixels, but arbitrary units (u).** 1 u = 1 px on a screen 1080 px tall; at 1440p that is 1.33 px, at 4K — 2 px, at 720p — 0.67 px. The crosshair scales proportionally to screen height and looks the same at every resolution.
 * **High-quality rendering.** Vector rendering with tiny-skia, anti-aliasing, and supersampling up to 3×3 samples per pixel — arms stay smooth even at fractional scales (1366×768 → 0.711 u/px) and at 720p.
-* **Live WYSIWYG editor.** The preview in Designer and library cards is drawn with the same code (`Crosshair::draw_at`) as the overlay: color, brightness, gap, arms, and opacity match the screen, and every change is applied to the overlay immediately.
+* **Live WYSIWYG editor.** The preview in Designer and library cards is drawn with the same code (`Crosshair::draw_at`) as the overlay: color, brightness, bloom, gap, arms, and opacity match the screen, and every change is applied to the overlay immediately. The Designer preview uses the same physical scale as the overlay on the primary monitor (1 unit = the same number of screen pixels — e.g. 0.83 px at 1600×900, 1 px at 1080p), so the crosshair is exactly the same size in the preview and on screen. The scale never depends on the crosshair values, so making any value larger never shrinks the preview (very large crosshairs are clipped by the preview canvas, while the overlay still shows them in full). In the wide layout the preview is a sticky column: when you scroll the editor down, it follows the viewport and stays visible next to the controls.
 * **T-cross.** A horizontal bar through the center with a stem going down — like the letter “T”, not an upside-down “⊥”; the stem is balanced (it reaches down as far as the bar reaches sideways), and it looks the same in the preview, the library and the overlay.
 * **Crosshair animation.** Designer has a single **Animation** Off/On toggle: a smooth gap pulse on shot (global mouse hook); `on_shot`, `shot_gap`, and `shot_ms` are stored in the preset and work in both the preview and the overlay. A regular cross and a ring animate; the T-cross, dot and pixel art stay static. For crosshairs that cannot animate (T-cross, dot, pixel art) the whole Animation section is hidden. Clicking the preview tests the pulse.
 * **Crosshair position mode.** Settings → **Crosshair position** → **Change position** shrinks the window into a small always-on-top bar at the top of the screen and lets you place the crosshair anywhere: it follows the mouse cursor over the desktop, and when the cursor is over the bar it stays put so you can type exact **X / Y** coordinates in screen pixels (the fields show the monitor resolution, e.g. 1600 × 900). **Save** stores the position with the current crosshair, **Reset** returns it to the screen centre, **Cancel** (or Esc) restores everything. Saving a position turns Borderless Windowed mode off, because that mode always keeps the crosshair centred.
@@ -50,20 +50,21 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 ### 🧩 Editor and library
 
 * **Two editing modes:**
-  * **Simple** — shape (Cross / T-Cross / Dot / Ring / Art), arm length, thickness, gap, color, opacity, brightness, outline, and center dot; slider step 0.5;
-  * **Extended** — independent layers (cross or T-cross, dot, ring, pixel art) with their own colors, separate lengths and visibility of each arm, rounded caps, offset, rotation, outline; slider step 0.0001, values are shown with the needed precision and no trailing zeros.
+  * **Simple** — shape (Cross / T-Cross / Dot / Ring / Art), arm length, thickness, gap, color, opacity, brightness, bloom, outline, and center dot; slider step 0.5;
+  * **Extended** — independent layers (cross or T-cross, dot, ring, pixel art) with their own colors, separate lengths and visibility of each arm, rounded caps, offset, rotation, outline, bloom; slider step 0.0001, values are shown with the needed precision and no trailing zeros.
+* **Bloom.** **Color & look → Bloom** (0–100 %) adds a soft colored glow around the crosshair, rendered by the same blurred-layer pass in the editor preview, library cards and overlay; 0 % turns it off. The overlay window reserves extra room for the glow, so bloom is never clipped. Bloom is computed from the posed crosshair as well, so it works together with the shot animation (the glow follows the arms while they pulse); it is stored in the preset (`bloom` field of `Crosshair`) and travels with Copy / Export / Import.
 * **Crosshair library.** Presets in `crosshairs.json` store the complete `Crosshair` (including art) plus the name, creation date and modification date. On first run the library is empty; the old flat format is read and converted. Cards show a preview, **created and modified dates** (e.g. “Created 24.12.2026 · Modified 28.12.2026”), layer summary, and **Use / Edit / Export / Delete** buttons; the active preset is outlined with the accent color and marked “ACTIVE”. Pressing **Edit** opens the preset in Designer: the **Save** button is shown in the top bar right away and writes the changes back to that same preset (no duplicate entries) while updating its modification date. A new crosshair has no **Save** button — use **Save to Library** to give it a name and add it to the library (creation and modification dates are set to today). Presets saved before the modification date existed fall back to their creation date.
 * **Copy and import with name and dates.** The “Copy” button puts the crosshair parameters together with the preset **name, creation date and modification date** into the clipboard (JSON `{"format":"crosshair-overlay","version":1,"name":"…","created":"…","modified":"…","crosshair":{…}}`) — still no site links. The same JSON is produced by **Export** on a library card. “Insert” accepts this JSON, a bare `Crosshair`, old presets (`kind/thickness/...`), and old Share links (`?d=base64`). An imported crosshair is added to My Library as a new active preset and applied to the overlay immediately; its transferred name, creation date and modification date are kept (only a name collision adds “ (2)”; missing dates fall back to each other or to today's date). The library list updates in place without switching tabs.
 
 ### 🪟 Window, tray, and startup
 
-* **Installer (setup).** `OverHUD-Setup-1.1.8.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.8.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
+* **Installer (setup).** `OverHUD-Setup-1.1.9.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.9.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
 * **The OverHUD logo is used everywhere.** The icon is embedded in `overhud.exe` and `uninstall.exe`, in the Start menu and desktop shortcuts, in the tray, on every application window (settings window and installer, including Alt+Tab and the taskbar), and in the executable itself. The installer also refreshes the Windows shell and Search icon caches, so an in-place upgrade replaces a previously cached generic icon.
 * **Tray and single instance.** After installation the app lives in the system tray with its own icon. The first launch opens the settings window; subsequent launches start directly in the tray, and running the exe again does not create a second instance — it wakes the already running window. The tray menu shows the active crosshair name and quick actions: hide/show overlay, next preset, open settings/hotkeys, restart, exit.
 * **Modern interface.** Dark (“aurora”) and light (“porcelain”) themes with automatic switching of all elements. Cards with 16 px rounding, soft shadows, and a top highlight; smooth radial glow without banding; accent pill headings; chip buttons with hover and press feedback (10 px rounding); smooth sliders, toggles, and switches. The theme changes on the fly without restarting and without renderer crashes. Modal dialogs dim the background and block clicks from reaching the window underneath.
 * **Custom title bar and window controls.** The window is undecorated: the title bar with logo, name, and version is drawn in the active theme colors and looks the same in dark and light themes. The title bar can be dragged; double-click maximizes and restores the window; buttons minimize, maximize/restore, and hide the window to the tray; edges and corners resize the window (with a minimum size clamp), and dragging a maximized window cleanly restores it and keeps moving with the cursor.
 * **Automatic scaling.** The base 1120×774 logical-point layout scales to fit the primary monitor work area (zoom 0.65×–1.5×, DPI-aware), so the window and all elements fit entirely on 1365×769, 1366×768, 1600×900, 1920×1080, 2560×1440, 3440×1440, 4K, and HiDPI screens.
-* **Mouse wheel scrolling.** The wheel scrolls the active tab (My Library, Designer, Settings) even when the cursor is over the sidebar or the top bar; built-in egui scrolling and the fallback manual scroll offset work together.
+* **Mouse wheel scrolling.** The wheel scrolls the active tab (My Library, Designer, Settings) from anywhere in the window — over the cards, the sidebar, the top bar, the preview, and even where the click-through overlay window overlaps the settings window (wheel input over the overlay is forwarded to the settings window); built-in egui scrolling and the fallback manual scroll offset work together.
 
 ### ⚙️ Settings and updates
 
@@ -89,13 +90,13 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 <a id="install"></a>
 ## 📦 Installation
 
-Run `OverHUD-Setup-1.1.8.exe`:
+Run `OverHUD-Setup-1.1.9.exe`:
 
 * the default installation folder is `%LOCALAPPDATA%\Programs\OverHUD`;
 * Start menu and desktop shortcuts are created;
 * an entry is written to the registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD`) for uninstalling via “Apps & features”;
 * `uninstall.exe` in the installation folder removes the app, shortcuts, and registry entry (settings in `%APPDATA%\crosshair-overlay` remain);
-* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.8.exe /S /R` relaunch OverHUD after installation.
+* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.9.exe /S /R` relaunch OverHUD after installation.
 
 On first launch the settings window opens; on later launches the app stays in the tray. You can open the window from the tray icon menu or by launching `overhud.exe` again.
 
@@ -105,7 +106,7 @@ On first launch the settings window opens; on later launches the app stays in th
 powershell -ExecutionPolicy Bypass -File .\build-setup.ps1
 ```
 
-The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.8.exe` (no portable build is produced).
+The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.9.exe` (no portable build is produced).
 
 ---
 
@@ -355,7 +356,7 @@ All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`
 <a id="tests"></a>
 ## 🧪 Tests
 
-`cargo test --offline` - **81 tests**:
+`cargo test --offline` - **83 tests**:
 
 * rendering and centering: the center of mass of opaque pixels coincides with the center for 1920×1080, 1366×768, 1280×720, 2560×1440, 3840×2160, 1365×769, 1600×900, 3440×1440, 1024×768, 800×600, and for odd thickness 1 u;
 * settings window auto-scaling: the layout fits entirely in the work area on 1365×769, 1366×768, 1600×900, 1920×1080, 2560×1440, 3440×1440, and 3840×2160, at 125–200 % DPI, and zoom is clamped to 0.65×–1.5× on tiny and huge screens;
@@ -366,6 +367,7 @@ All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`
 * sliders: number formatting without forced trailing zeros (Extended up to 4 decimal places, Simple up to 1);
 * T-cross: bar and stem orientation, difference from upside-down “⊥”;
 * overlay window layout: global crosshair center = monitor center at all resolutions, even window side, non-zero monitor origin, offset, size clamp;
+* bloom: a soft symmetric halo appears outside the shape only when `bloom > 0`, fades with distance and strength, the core stays opaque, the reserved extent grows for the glow, `bloom` is clamped to 0..100, and the glow follows the animated (shot pulse) pose;
 * brightness, gap, independent arm lengths, rounded caps, outline;
 * pixel art: symmetry, serialization, old `art` without `pixel_size`;
 * import/export: the clipboard JSON carries the crosshair plus its name, creation date and modification date; bare `Crosshair`, old flat presets, old Share links, and old presets are read; missing dates fall back to each other or today; imported presets get unique library names ("Name", "Name (2)", ...);

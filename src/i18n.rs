@@ -200,6 +200,9 @@ pub fn ru(en: &str) -> &str {
         "Brightness" => "Яркость",
         "Brightness 100 % — the picked color as is; lower — darker, higher — lighter."
             => "Яркость 100 % — выбранный цвет без изменений; ниже — темнее, выше — светлее.",
+        "Bloom" => "Bloom",
+        "Bloom adds a soft glow around the crosshair; 0 % turns it off."
+            => "Bloom добавляет мягкое свечение вокруг прицела; 0 % — выключено.",
         "Outline" => "Обводка",
         "Outline color" => "Цвет обводки",
         "Outline thickness" => "Толщина обводки",
