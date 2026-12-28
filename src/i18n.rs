@@ -335,8 +335,8 @@ pub fn ru(en: &str) -> &str {
         "Copy the parameters manually (Ctrl+C):" => "Скопируйте параметры вручную (Ctrl+C):",
         "Copy again" => "Копировать ещё раз",
         "Import crosshair parameters" => "Импорт параметров прицела",
-        "Paste the parameters copied with the Export button (JSON). Old presets and Share links (?d=…) are supported too."
-            => "Вставьте параметры, скопированные кнопкой «Экспорт» (JSON). Старые пресеты и ссылки Share (?d=…) тоже поддерживаются.",
+        "Paste the parameters copied with the Export button (JSON). Old presets and Share links (?d=…) are supported too. The imported crosshair is added to My Library and applied to the overlay."
+            => "Вставьте параметры, скопированные кнопкой «Экспорт» (JSON). Старые пресеты и ссылки Share (?d=…) тоже поддерживаются. Импортированный прицел добавляется в «Мою библиотеку» и применяется к оверлею.",
         "Paste from clipboard" => "Вставить из буфера",
         "Ctrl+Enter — apply" => "Ctrl+Enter — применить",
         "Could not paste: {}" => "Не удалось вставить: {}",
@@ -366,6 +366,8 @@ pub fn ru(en: &str) -> &str {
         "Saved «{}»" => "Сохранён «{}»",
         "preset added to My Library" => "пресет добавлен в библиотеку",
         "Imported «{}»" => "Импортирован «{}»",
+        "added to My Library and applied to the overlay"
+            => "добавлен в библиотеку и применён к оверлею",
         "parameters applied and shown on the overlay"
             => "параметры применены и сразу показаны на оверлее",
         "Preset «{}» selected by hotkey" => "Пресет «{}» выбран горячей клавишей",

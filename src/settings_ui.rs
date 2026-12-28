@@ -1393,6 +1393,33 @@ fn same_visual(a: &Crosshair, b: &Crosshair) -> bool {
     left == right
 }
 
+/// Name for a newly added/imported preset: keeps `desired` if it is free,
+/// otherwise appends " (2)", " (3)", ... so library names stay unique.
+fn unique_preset_name(existing: &[SavedCrosshair], desired: &str) -> String {
+    let base = desired.trim();
+    let base = if base.is_empty() {
+        t("Imported crosshair")
+    } else {
+        base
+    };
+    let taken = |candidate: &str| {
+        existing
+            .iter()
+            .any(|item| item.name.eq_ignore_ascii_case(candidate))
+    };
+    if !taken(base) {
+        return base.to_owned();
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base} ({suffix})");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Crosshair parameter import/export (parameters only, no links or dates)
 // ---------------------------------------------------------------------------
@@ -3259,19 +3286,40 @@ impl SettingsApp {
                 self.crosshair = crosshair;
                 self.art_backup = self.crosshair.art;
                 self.art_last_cell = None;
-                self.active_preset = None;
-                self.editing_preset = None;
-                self.push_overlay_settings();
-                self.autosave_config();
-                self.close_import_dialog();
-                // Keep the current tab (import is started from My Library):
-                // the parameters are applied to the overlay, but the user is
-                // not thrown over to Designer.
-                self.notify_card(
-                    ctx,
-                    tf("Imported «{}»", &[&name]),
-                    t("parameters applied and shown on the overlay"),
-                );
+
+                // Import adds the crosshair to My Library as a new preset (with
+                // a unique name), so it is visible in the current tab right away.
+                let mut stored = crosshair.sanitized();
+                stored.visible = true;
+                let saved_name = unique_preset_name(&self.library.saved_crosshairs, &name);
+                self.library.add(SavedCrosshair {
+                    name: saved_name.clone(),
+                    created: today_label(),
+                    crosshair: stored,
+                });
+                let new_index = self.library.saved_crosshairs.len() - 1;
+                if self.persist_library(ctx) {
+                    self.active_preset = Some(new_index);
+                    self.editing_preset = Some(new_index);
+                    self.push_overlay_settings();
+                    self.autosave_config();
+                    self.close_import_dialog();
+                    // Keep the current tab (import is started from My Library):
+                    // the parameters are applied to the overlay and the new
+                    // preset is shown in the library, not thrown into Designer.
+                    self.notify_card(
+                        ctx,
+                        tf("Imported «{}»", &[&saved_name]),
+                        t("added to My Library and applied to the overlay"),
+                    );
+                } else {
+                    // Could not write crosshairs.json: do not keep a phantom entry.
+                    self.library.remove(new_index);
+                    self.active_preset = None;
+                    self.editing_preset = None;
+                    self.push_overlay_settings();
+                    self.autosave_config();
+                }
             }
             Err(error) => {
                 self.import_error = Some(format!("{error:#}"));
@@ -6144,7 +6192,7 @@ impl SettingsApp {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(
-                            t("Paste the parameters copied with the Export button (JSON). Old presets and Share links (?d=…) are supported too."),
+                            t("Paste the parameters copied with the Export button (JSON). Old presets and Share links (?d=…) are supported too. The imported crosshair is added to My Library and applied to the overlay."),
                         )
                         .small()
                         .color(pal().muted),
@@ -8170,7 +8218,7 @@ mod tests {
         apply_simple_kind_to, art_auto_scale, base64_url_decode, base64_url_encode,
         convert_image_to_art, crosshair_from_value, decode_share_payload, encode_crosshair_payload,
         extract_share_code, opacity_from_percent, opacity_percent, parse_import_text, preview_zoom,
-        simple_kind_of, LibraryState, SimpleKind, ART_SIZE,
+        simple_kind_of, unique_preset_name, LibraryState, SavedCrosshair, SimpleKind, ART_SIZE,
     };
     use crate::crosshair::{CrossShape, Crosshair, DotCfg, PixelArt};
     use crate::i18n::t;
@@ -8287,6 +8335,26 @@ mod tests {
 
         assert!(parse_import_text("just text").is_err());
         assert!(parse_import_text("").is_err());
+    }
+
+    #[test]
+    fn imported_presets_get_unique_names() {
+        let preset = |name: &str| SavedCrosshair {
+            name: name.to_owned(),
+            created: String::new(),
+            crosshair: Crosshair::default(),
+        };
+        let existing = vec![preset("Imported crosshair"), preset("Imported crosshair (2)")];
+        assert_eq!(unique_preset_name(&[], "Neon"), "Neon");
+        assert_eq!(
+            unique_preset_name(&existing, "Imported crosshair"),
+            "Imported crosshair (3)"
+        );
+        assert_eq!(
+            unique_preset_name(&existing, "imported CROSSHAIR"),
+            "imported CROSSHAIR (3)"
+        );
+        assert_eq!(unique_preset_name(&existing, "Other"), "Other");
     }
 
     #[test]

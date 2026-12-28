@@ -12,7 +12,7 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0a84ff?style=flat-square&logo=windows&logoColor=white)](#)
 [![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust&logoColor=white)](#)
 [![egui](https://img.shields.io/badge/egui-0.29-ff5c7a?style=flat-square)](#)
-[![Version](https://img.shields.io/badge/version-1.1.7-00b894?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-1.1.8-00b894?style=flat-square)](#)
 
 <a href="#features">Features</a> ·
 <a href="#screenshots">Screenshots</a> ·
@@ -53,11 +53,11 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
   * **Simple** — shape (Cross / T-Cross / Dot / Ring / Art), arm length, thickness, gap, color, opacity, brightness, outline, and center dot; slider step 0.5;
   * **Extended** — independent layers (cross or T-cross, dot, ring, pixel art) with their own colors, separate lengths and visibility of each arm, rounded caps, offset, rotation, outline; slider step 0.0001, values are shown with the needed precision and no trailing zeros.
 * **Crosshair library.** Presets in `crosshairs.json` store the complete `Crosshair` (including art). On first run the library is empty; the old flat format is read and converted. Cards show a preview, date, layer summary, and **Use / Edit / Export / Delete** buttons; the active preset is outlined with the accent color and marked “ACTIVE”. Pressing **Edit** opens the preset in Designer: the **Save** button is shown in the top bar right away and writes the changes back to that same preset (no duplicate entries). A new crosshair has no **Save** button — use **Save to Library** to give it a name and add it to the library.
-* **Copy only what you need.** The “Copy” button puts only the crosshair parameters into the clipboard (JSON `{"format":"crosshair-overlay","version":1,"crosshair":{…}}`) — no site links, names, or dates. “Insert” accepts this JSON, a bare `Crosshair`, old presets (`kind/thickness/...`), and old Share links (`?d=base64`).
+* **Copy only what you need.** The “Copy” button puts only the crosshair parameters into the clipboard (JSON `{"format":"crosshair-overlay","version":1,"crosshair":{…}}`) — no site links, names, or dates. “Insert” accepts this JSON, a bare `Crosshair`, old presets (`kind/thickness/...`), and old Share links (`?d=base64`). An imported crosshair is added to My Library as a new active preset (a unique name is generated if needed) and applied to the overlay immediately; the library list updates in place without switching tabs.
 
 ### 🪟 Window, tray, and startup
 
-* **Installer (setup).** `OverHUD-Setup-1.1.7.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.7.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
+* **Installer (setup).** `OverHUD-Setup-1.1.8.exe` installs `overhud.exe` into `%LOCALAPPDATA%\Programs\OverHUD` (no administrator rights needed), creates Start menu and desktop shortcuts, registers uninstall in Windows “Apps & features” (`uninstall.exe`), and can update over an older version. Silent install: `OverHUD-Setup-1.1.8.exe /S [/D=C:\path]`; silent uninstall: `uninstall.exe /S`.
 * **The OverHUD logo is used everywhere.** The icon is embedded in `overhud.exe` and `uninstall.exe`, in the Start menu and desktop shortcuts, in the tray, on every application window (settings window and installer, including Alt+Tab and the taskbar), and in the executable itself. The installer also refreshes the Windows shell and Search icon caches, so an in-place upgrade replaces a previously cached generic icon.
 * **Tray and single instance.** After installation the app lives in the system tray with its own icon. The first launch opens the settings window; subsequent launches start directly in the tray, and running the exe again does not create a second instance — it wakes the already running window. The tray menu shows the active crosshair name and quick actions: hide/show overlay, next preset, open settings/hotkeys, restart, exit.
 * **Modern interface.** Dark (“aurora”) and light (“porcelain”) themes with automatic switching of all elements. Cards with 16 px rounding, soft shadows, and a top highlight; smooth radial glow without banding; accent pill headings; chip buttons with hover and press feedback (10 px rounding); smooth sliders, toggles, and switches. The theme changes on the fly without restarting and without renderer crashes. Modal dialogs dim the background and block clicks from reaching the window underneath.
@@ -89,13 +89,13 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 <a id="install"></a>
 ## 📦 Installation
 
-Run `OverHUD-Setup-1.1.7.exe`:
+Run `OverHUD-Setup-1.1.8.exe`:
 
 * the default installation folder is `%LOCALAPPDATA%\Programs\OverHUD`;
 * Start menu and desktop shortcuts are created;
 * an entry is written to the registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OverHUD`) for uninstalling via “Apps & features”;
 * `uninstall.exe` in the installation folder removes the app, shortcuts, and registry entry (settings in `%APPDATA%\crosshair-overlay` remain);
-* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.7.exe /S /R` relaunch OverHUD after installation.
+* when upgrading over a running version, the installer closes the old copy automatically; silent updates with `OverHUD-Setup-1.1.8.exe /S /R` relaunch OverHUD after installation.
 
 On first launch the settings window opens; on later launches the app stays in the tray. You can open the window from the tray icon menu or by launching `overhud.exe` again.
 
@@ -105,7 +105,7 @@ On first launch the settings window opens; on later launches the app stays in th
 powershell -ExecutionPolicy Bypass -File .\build-setup.ps1
 ```
 
-The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.7.exe` (no portable build is produced).
+The script runs `cargo build --release --offline`, copies `overhud.exe` into `installer\payload\`, compiles `installer\Setup.cs` with the C# compiler from .NET Framework 4.x (`csc.exe`, included in Windows 10/11), and embeds the exe as a resource. The result is the single deliverable `dist\OverHUD-Setup-1.1.8.exe` (no portable build is produced).
 
 ---
 
@@ -300,7 +300,7 @@ When the app exits, the current crosshair is saved to the active profile in `con
   * a bare `Crosshair` object;
   * an old flat preset (`kind`, `thickness`, `gap`, `length`, `color`…);
   * old Share links (`https://…/?d=<base64>`) and plain base64 code.
-* After import, the settings are applied to the overlay immediately; the current tab (My Library) stays open — importing parameters does not throw you into Designer.
+* After import, the crosshair is added to My Library as a new active preset (with a unique name if that name is already taken) and applied to the overlay immediately; the current tab (My Library) stays open — importing parameters does not throw you into Designer. The new card is outlined as active and can be used, edited or deleted like any other preset.
 
 ---
 
@@ -354,7 +354,7 @@ All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`
 <a id="tests"></a>
 ## 🧪 Tests
 
-`cargo test --offline` - **78 tests**:
+`cargo test --offline` - **79 tests**:
 
 * rendering and centering: the center of mass of opaque pixels coincides with the center for 1920×1080, 1366×768, 1280×720, 2560×1440, 3840×2160, 1365×769, 1600×900, 3440×1440, 1024×768, 800×600, and for odd thickness 1 u;
 * settings window auto-scaling: the layout fits entirely in the work area on 1365×769, 1366×768, 1600×900, 1920×1080, 2560×1440, 3440×1440, and 3840×2160, at 125–200 % DPI, and zoom is clamped to 0.65×–1.5× on tiny and huge screens;
@@ -367,7 +367,7 @@ All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`
 * overlay window layout: global crosshair center = monitor center at all resolutions, even window side, non-zero monitor origin, offset, size clamp;
 * brightness, gap, independent arm lengths, rounded caps, outline;
 * pixel art: symmetry, serialization, old `art` without `pixel_size`;
-* import/export: copied JSON contains no links/names/dates; bare `Crosshair`, old Share links, and old presets are read;
+* import/export: copied JSON contains no links/names/dates; bare `Crosshair`, old Share links, and old presets are read; imported presets get unique library names ("Name", "Name (2)", ...);
 * library: new format, reading the old flat format, broken colors/types, empty starter library;
 * config: migration of the old single crosshair, defaults;
 * tray: quick actions (visibility, next preset), active crosshair name, exit and restart requests;
