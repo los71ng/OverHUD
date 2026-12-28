@@ -52,8 +52,8 @@ Rust · egui 0.29 (wgpu: DX12/Vulkan + OpenGL glow) · WinAPI layered window · 
 * **Two editing modes:**
   * **Simple** — shape (Cross / T-Cross / Dot / Ring / Art), arm length, thickness, gap, color, opacity, brightness, outline, and center dot; slider step 0.5;
   * **Extended** — independent layers (cross or T-cross, dot, ring, pixel art) with their own colors, separate lengths and visibility of each arm, rounded caps, offset, rotation, outline; slider step 0.0001, values are shown with the needed precision and no trailing zeros.
-* **Crosshair library.** Presets in `crosshairs.json` store the complete `Crosshair` (including art). On first run the library is empty; the old flat format is read and converted. Cards show a preview, date, layer summary, and **Use / Edit / Export / Delete** buttons; the active preset is outlined with the accent color and marked “ACTIVE”. Pressing **Edit** opens the preset in Designer: the **Save** button is shown in the top bar right away and writes the changes back to that same preset (no duplicate entries). A new crosshair has no **Save** button — use **Save to Library** to give it a name and add it to the library.
-* **Copy only what you need.** The “Copy” button puts only the crosshair parameters into the clipboard (JSON `{"format":"crosshair-overlay","version":1,"crosshair":{…}}`) — no site links, names, or dates. “Insert” accepts this JSON, a bare `Crosshair`, old presets (`kind/thickness/...`), and old Share links (`?d=base64`). An imported crosshair is added to My Library as a new active preset (a unique name is generated if needed) and applied to the overlay immediately; the library list updates in place without switching tabs.
+* **Crosshair library.** Presets in `crosshairs.json` store the complete `Crosshair` (including art) plus the name, creation date and modification date. On first run the library is empty; the old flat format is read and converted. Cards show a preview, **created and modified dates** (e.g. “Created 24.12.2026 · Modified 28.12.2026”), layer summary, and **Use / Edit / Export / Delete** buttons; the active preset is outlined with the accent color and marked “ACTIVE”. Pressing **Edit** opens the preset in Designer: the **Save** button is shown in the top bar right away and writes the changes back to that same preset (no duplicate entries) while updating its modification date. A new crosshair has no **Save** button — use **Save to Library** to give it a name and add it to the library (creation and modification dates are set to today). Presets saved before the modification date existed fall back to their creation date.
+* **Copy and import with name and dates.** The “Copy” button puts the crosshair parameters together with the preset **name, creation date and modification date** into the clipboard (JSON `{"format":"crosshair-overlay","version":1,"name":"…","created":"…","modified":"…","crosshair":{…}}`) — still no site links. The same JSON is produced by **Export** on a library card. “Insert” accepts this JSON, a bare `Crosshair`, old presets (`kind/thickness/...`), and old Share links (`?d=base64`). An imported crosshair is added to My Library as a new active preset and applied to the overlay immediately; its transferred name, creation date and modification date are kept (only a name collision adds “ (2)”; missing dates fall back to each other or to today's date). The library list updates in place without switching tabs.
 
 ### 🪟 Window, tray, and startup
 
@@ -267,6 +267,7 @@ Offset and rotation are also specified in u and degrees. In Borderless Windowed 
   {
     "name": "Neon Cross",
     "created": "2026-12-24",
+    "modified": "2026-12-28",
     "crosshair": { "...": "complete Crosshair, same as in config.json" }
   }
 ]
@@ -288,19 +289,19 @@ When the app exits, the current crosshair is saved to the active profile in `con
 <a id="copy-paste"></a>
 ## 📋 Copying and pasting parameters
 
-* **Copy** (in the Designer header) — only the crosshair parameters JSON is placed into the clipboard:
+* **Copy** (in the Designer header) — the crosshair parameters together with the preset metadata are placed into the clipboard as JSON (for a saved preset its name, creation date and modification date are used; for an unsaved crosshair the name is “Custom crosshair” and both dates are today):
 
   ```json
-  {"format":"crosshair-overlay","version":1,"crosshair":{…}}
+  {"format":"crosshair-overlay","version":1,"name":"Neon Cross","created":"24.12.2026","modified":"28.12.2026","crosshair":{…}}
   ```
 
-  If the clipboard is unavailable, the “Export crosshair” window opens with text for manual copying.
+  The **Export** button on a library card copies the same JSON for that preset. If the clipboard is unavailable, the “Export crosshair” window opens with text for manual copying.
 * **Insert** (in the My Library header) — opens the import window. It accepts:
   * JSON from the clipboard (“Paste from clipboard” button or Ctrl+V in the field);
   * a bare `Crosshair` object;
   * an old flat preset (`kind`, `thickness`, `gap`, `length`, `color`…);
   * old Share links (`https://…/?d=<base64>`) and plain base64 code.
-* After import, the crosshair is added to My Library as a new active preset (with a unique name if that name is already taken) and applied to the overlay immediately; the current tab (My Library) stays open — importing parameters does not throw you into Designer. The new card is outlined as active and can be used, edited or deleted like any other preset.
+* The imported preset keeps the transferred **name**, **creation date** and **modification date** (old presets and links bring `created` and, when present, `modified`; a missing date is copied from the other one, and if both are absent today's date is used). After import, the crosshair is added to My Library as a new active preset (on a name collision a unique “Name (2)” is generated) and applied to the overlay immediately; the current tab (My Library) stays open — importing parameters does not throw you into Designer. The new card shows the dates and can be used, edited or deleted like any other preset.
 
 ---
 
@@ -354,7 +355,7 @@ All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`
 <a id="tests"></a>
 ## 🧪 Tests
 
-`cargo test --offline` - **79 tests**:
+`cargo test --offline` - **81 tests**:
 
 * rendering and centering: the center of mass of opaque pixels coincides with the center for 1920×1080, 1366×768, 1280×720, 2560×1440, 3840×2160, 1365×769, 1600×900, 3440×1440, 1024×768, 800×600, and for odd thickness 1 u;
 * settings window auto-scaling: the layout fits entirely in the work area on 1365×769, 1366×768, 1600×900, 1920×1080, 2560×1440, 3440×1440, and 3840×2160, at 125–200 % DPI, and zoom is clamped to 0.65×–1.5× on tiny and huge screens;
@@ -367,7 +368,8 @@ All WinAPI resources are wrapped in types implementing `Drop`: `WindowHandle` (`
 * overlay window layout: global crosshair center = monitor center at all resolutions, even window side, non-zero monitor origin, offset, size clamp;
 * brightness, gap, independent arm lengths, rounded caps, outline;
 * pixel art: symmetry, serialization, old `art` without `pixel_size`;
-* import/export: copied JSON contains no links/names/dates; bare `Crosshair`, old Share links, and old presets are read; imported presets get unique library names ("Name", "Name (2)", ...);
+* import/export: the clipboard JSON carries the crosshair plus its name, creation date and modification date; bare `Crosshair`, old flat presets, old Share links, and old presets are read; missing dates fall back to each other or today; imported presets get unique library names ("Name", "Name (2)", ...);
+* library dates: `crosshairs.json` round-trips `modified`, presets without it fall back to `created`, and old flat presets keep `created`/`modified`;
 * library: new format, reading the old flat format, broken colors/types, empty starter library;
 * config: migration of the old single crosshair, defaults;
 * tray: quick actions (visibility, next preset), active crosshair name, exit and restart requests;

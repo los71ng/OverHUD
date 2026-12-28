@@ -239,6 +239,8 @@ struct SharePayload {
     #[serde(default)]
     created: String,
     #[serde(default)]
+    modified: String,
+    #[serde(default)]
     kind: String,
     #[serde(default = "default_thickness")]
     thickness: f32,
@@ -387,15 +389,17 @@ fn crosshair_from_legacy_payload(payload: &SharePayload) -> anyhow::Result<Cross
 struct SavedCrosshair {
     name: String,
     created: String,
+    modified: String,
     crosshair: Crosshair,
 }
 
 impl SavedCrosshair {
-    /// JSON representation: `{ "name", "created", "crosshair": { ... } }`.
+    /// JSON representation: `{ "name", "created", "modified", "crosshair": { ... } }`.
     fn to_json_value(&self) -> serde_json::Value {
         serde_json::json!({
             "name": self.name,
             "created": self.created,
+            "modified": self.modified,
             "crosshair": self.crosshair,
         })
     }
@@ -412,7 +416,21 @@ impl SavedCrosshair {
                 .get("created")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
+                .trim()
                 .to_owned();
+            let modified_raw = value
+                .get("modified")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            // Presets saved before the modification date existed fall back to
+            // their creation date instead of showing an empty value.
+            let modified = if modified_raw.is_empty() {
+                created.clone()
+            } else {
+                modified_raw
+            };
             let crosshair: Crosshair =
                 serde_json::from_value(inner.clone()).context(t("could not parse the crosshair"))?;
             return Ok(Self {
@@ -422,6 +440,7 @@ impl SavedCrosshair {
                     name.to_owned()
                 },
                 created,
+                modified,
                 crosshair: crosshair.sanitized(),
             });
         }
@@ -431,13 +450,20 @@ impl SavedCrosshair {
             serde_json::from_value(value).context(t("could not parse the old preset"))?;
         let crosshair = crosshair_from_legacy_payload(&payload)?;
         let name = payload.name.trim();
+        let created = payload.created.trim().to_owned();
+        let modified = if payload.modified.trim().is_empty() {
+            created.clone()
+        } else {
+            payload.modified.trim().to_owned()
+        };
         Ok(Self {
             name: if name.is_empty() {
                 t("Untitled").to_owned()
             } else {
                 name.to_owned()
             },
-            created: payload.created,
+            created,
+            modified,
             crosshair,
         })
     }
@@ -1421,16 +1447,59 @@ fn unique_preset_name(existing: &[SavedCrosshair], desired: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Crosshair parameter import/export (parameters only, no links or dates)
+// Crosshair parameter import/export (parameters, name, creation/modification dates)
 // ---------------------------------------------------------------------------
 
-/// Builds JSON with crosshair parameters for copying to the clipboard.
-fn encode_crosshair_payload(crosshair: &Crosshair) -> anyhow::Result<String> {
+/// Metadata carried together with an exported/imported crosshair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ImportMetadata {
+    name: String,
+    created: String,
+    modified: String,
+}
+
+/// Builds metadata for an imported preset: a missing creation date takes the
+/// modification date and vice versa; when both are absent today's date is
+/// used for both.
+fn imported_metadata(name: &str, created: &str, modified: &str) -> ImportMetadata {
+    let created = created.trim();
+    let modified = modified.trim();
+    let (created, modified) = match (created.is_empty(), modified.is_empty()) {
+        (true, true) => {
+            let today = today_label();
+            (today.clone(), today)
+        }
+        (true, false) => (modified.to_owned(), modified.to_owned()),
+        (false, true) => (created.to_owned(), created.to_owned()),
+        (false, false) => (created.to_owned(), modified.to_owned()),
+    };
+    ImportMetadata {
+        name: if name.trim().is_empty() {
+            t("Imported crosshair").to_owned()
+        } else {
+            name.trim().to_owned()
+        },
+        created,
+        modified,
+    }
+}
+
+/// Builds JSON with the crosshair parameters, its name, creation date and
+/// modification date for copying to the clipboard.
+fn encode_crosshair_payload(
+    name: &str,
+    created: &str,
+    modified: &str,
+    crosshair: &Crosshair,
+) -> anyhow::Result<String> {
     let mut clean = crosshair.sanitized();
     clean.visible = true;
     let value = serde_json::json!({
         "format": COPY_FORMAT,
         "version": COPY_VERSION,
+        "name": name,
+        "created": created,
+        "modified": modified,
         "crosshair": clean,
     });
     serde_json::to_string(&value).context(t("could not serialize the crosshair parameters"))
@@ -1438,8 +1507,8 @@ fn encode_crosshair_payload(crosshair: &Crosshair) -> anyhow::Result<String> {
 
 /// Parses pasted text: JSON with parameters, a bare Crosshair,
 /// an old preset (kind/...) or an old Share link/code (`?d=base64`).
-/// Returns the name (for a notification) and the crosshair.
-fn parse_import_text(input: &str) -> anyhow::Result<(String, Crosshair)> {
+/// Returns the preset metadata (name and dates) and the crosshair.
+fn parse_import_text(input: &str) -> anyhow::Result<(ImportMetadata, Crosshair)> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         anyhow::bail!(t("Insert crosshair parameters"));
@@ -1453,12 +1522,8 @@ fn parse_import_text(input: &str) -> anyhow::Result<(String, Crosshair)> {
     if let Some(code) = extract_share_code(trimmed) {
         if let Ok(payload) = decode_share_payload(&code) {
             let crosshair = crosshair_from_legacy_payload(&payload)?;
-            let name = if payload.name.trim().is_empty() {
-                t("Imported crosshair").to_owned()
-            } else {
-                payload.name.trim().to_owned()
-            };
-            return Ok((name, crosshair));
+            let meta = imported_metadata(&payload.name, &payload.created, &payload.modified);
+            return Ok((meta, crosshair));
         }
     }
 
@@ -1467,47 +1532,50 @@ fn parse_import_text(input: &str) -> anyhow::Result<(String, Crosshair)> {
 
 /// Parses a JSON value into [`Crosshair`]: a `crosshair` wrapper, a bare
 /// crosshair, or an old flat preset.
-fn crosshair_from_value(value: serde_json::Value) -> anyhow::Result<(String, Crosshair)> {
+fn crosshair_from_value(value: serde_json::Value) -> anyhow::Result<(ImportMetadata, Crosshair)> {
     if let Some(inner) = value.get("crosshair") {
         let crosshair: Crosshair = serde_json::from_value(inner.clone())
             .context(t("could not parse the crosshair parameters"))?;
-        let name = value
-            .get("name")
+        let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let created = value
+            .get("created")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
+            .unwrap_or("");
+        let modified = value
+            .get("modified")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         return Ok((
-            if name.is_empty() {
-                t("Imported crosshair").to_owned()
-            } else {
-                name.to_owned()
-            },
+            imported_metadata(name, created, modified),
             crosshair.sanitized(),
         ));
     }
 
-    let looks_like_crosshair = ["cross", "dot", "ring", "corners", "art", "opacity", "brightness"]
+    // A bare Crosshair (new format) has the layer/geometry fields; an old flat
+    // preset has "kind" and a boolean "dot". Checking those precisely matters
+    // because Crosshair ignores unknown fields and would otherwise swallow an
+    // old preset with "opacity"/"brightness" as an empty default crosshair,
+    // losing its name, dates and geometry.
+    let has_kind = value.get("kind").and_then(|v| v.as_str()).is_some();
+    let has_new_field = ["cross", "ring", "art", "offset", "rotation", "animation"]
         .iter()
         .any(|key| value.get(*key).is_some());
-    if looks_like_crosshair {
+    let dot_is_layer = value
+        .get("dot")
+        .map(|dot| !dot.is_boolean())
+        .unwrap_or(false);
+    if !has_kind && (has_new_field || dot_is_layer) {
         let crosshair: Crosshair =
             serde_json::from_value(value).context(t("could not parse the crosshair parameters"))?;
-        return Ok((t("Imported crosshair").to_owned(), crosshair.sanitized()));
+        return Ok((imported_metadata("", "", ""), crosshair.sanitized()));
     }
 
     // Old flat preset (kind/thickness/gap/...).
     let payload: SharePayload =
         serde_json::from_value(value).context(t("JSON does not look like crosshair parameters"))?;
     let crosshair = crosshair_from_legacy_payload(&payload)?;
-    let name = payload.name.trim();
-    Ok((
-        if name.is_empty() {
-            t("Imported crosshair").to_owned()
-        } else {
-            name.to_owned()
-        },
-        crosshair,
-    ))
+    let meta = imported_metadata(&payload.name, &payload.created, &payload.modified);
+    Ok((meta, crosshair))
 }
 
 // ---------------------------------------------------------------------------
@@ -3113,17 +3181,27 @@ impl SettingsApp {
         );
     }
 
-    /// Exports the saved preset parameters to the clipboard (JSON).
+    /// Exports the saved preset parameters and metadata to the clipboard (JSON).
     fn export_saved(&mut self, ctx: &egui::Context, index: usize) {
         let Some(item) = self.library.saved_crosshairs.get(index).cloned() else {
             return;
         };
-        match encode_crosshair_payload(&item.crosshair) {
+        let created = if item.created.is_empty() {
+            item.modified.clone()
+        } else {
+            item.created.clone()
+        };
+        let modified = if item.modified.is_empty() {
+            created.clone()
+        } else {
+            item.modified.clone()
+        };
+        match encode_crosshair_payload(&item.name, &created, &modified, &item.crosshair) {
             Ok(text) => match copy_to_clipboard(&text) {
                 Ok(()) => self.notify_card(
                     ctx,
                     tf("Export «{}»", &[&item.name]),
-                    t("crosshair parameters copied to clipboard as JSON"),
+                    t("crosshair parameters, name and dates copied to clipboard as JSON"),
                 ),
                 Err(error) => {
                     eprintln!("[ui] clipboard: {error:#}");
@@ -3165,11 +3243,13 @@ impl SettingsApp {
         if name.is_empty() {
             return;
         }
+        let today = today_label();
         let mut crosshair = self.crosshair.sanitized();
         crosshair.visible = true;
         self.library.add(SavedCrosshair {
             name: name.clone(),
-            created: today_label(),
+            created: today.clone(),
+            modified: today,
             crosshair,
         });
         let new_index = self.library.saved_crosshairs.len() - 1;
@@ -3203,10 +3283,13 @@ impl SettingsApp {
             self.editing_preset = None;
             return;
         };
-        let before = self.library.saved_crosshairs[index].crosshair;
+        let before = self.library.saved_crosshairs[index].clone();
         let mut crosshair = self.crosshair.sanitized();
         crosshair.visible = true;
         self.library.saved_crosshairs[index].crosshair = crosshair;
+        // Saving an edited preset updates its modification date; the creation
+        // date and the name stay untouched.
+        self.library.saved_crosshairs[index].modified = today_label();
         if self.persist_library(ctx) {
             self.active_preset = Some(index);
             self.push_overlay_settings();
@@ -3219,7 +3302,7 @@ impl SettingsApp {
         } else {
             // Keep the library and the active marker consistent if the disk
             // write failed.
-            self.library.saved_crosshairs[index].crosshair = before;
+            self.library.saved_crosshairs[index] = before;
         }
     }
 
@@ -3239,15 +3322,41 @@ impl SettingsApp {
     // Copying and pasting crosshair parameters
     // -----------------------------------------------------------------------
 
-    /// Copies only crosshair parameters (JSON) to the clipboard, without links,
-    /// names, or other extraneous data.
+    /// Copies the current crosshair parameters, its name and dates (JSON) to
+    /// the clipboard. For a saved preset its stored metadata is used; for an
+    /// unsaved crosshair the name is "Custom crosshair" and both dates are today.
     fn copy_current(&mut self, ctx: &egui::Context) {
-        match encode_crosshair_payload(&self.crosshair) {
+        let today = today_label();
+        let (name, created, modified) = self
+            .editing_preset
+            .or(self.active_preset)
+            .and_then(|index| self.library.saved_crosshairs.get(index))
+            .map(|item| {
+                let created = if item.created.is_empty() {
+                    today.clone()
+                } else {
+                    item.created.clone()
+                };
+                let modified = if item.modified.is_empty() {
+                    created.clone()
+                } else {
+                    item.modified.clone()
+                };
+                (item.name.clone(), created, modified)
+            })
+            .unwrap_or_else(|| {
+                (
+                    t("Custom crosshair").to_owned(),
+                    today.clone(),
+                    today,
+                )
+            });
+        match encode_crosshair_payload(&name, &created, &modified, &self.crosshair) {
             Ok(text) => match copy_to_clipboard(&text) {
                 Ok(()) => self.notify_card(
                     ctx,
                     t("Crosshair parameters copied"),
-                    t("only the crosshair settings are in the clipboard — paste them into Import"),
+                    t("crosshair settings, name and dates are in the clipboard — paste them into Import"),
                 ),
                 Err(error) => {
                     eprintln!("[ui] clipboard unavailable: {error:#}");
@@ -3281,20 +3390,22 @@ impl SettingsApp {
         }
 
         match parse_import_text(&input) {
-            Ok((name, mut crosshair)) => {
+            Ok((meta, mut crosshair)) => {
                 crosshair.visible = self.overlay_on;
                 self.crosshair = crosshair;
                 self.art_backup = self.crosshair.art;
                 self.art_last_cell = None;
 
                 // Import adds the crosshair to My Library as a new preset (with
-                // a unique name), so it is visible in the current tab right away.
+                // a unique name) and keeps the transferred creation/modification
+                // dates, so it is visible in the current tab right away.
                 let mut stored = crosshair.sanitized();
                 stored.visible = true;
-                let saved_name = unique_preset_name(&self.library.saved_crosshairs, &name);
+                let saved_name = unique_preset_name(&self.library.saved_crosshairs, &meta.name);
                 self.library.add(SavedCrosshair {
                     name: saved_name.clone(),
-                    created: today_label(),
+                    created: meta.created,
+                    modified: meta.modified,
                     crosshair: stored,
                 });
                 let new_index = self.library.saved_crosshairs.len() - 1;
@@ -7525,15 +7636,26 @@ fn library_card(
                     .wrap(),
                 );
                 ui.add_space(3.0);
+                let created = if item.created.is_empty() {
+                    item.modified.as_str()
+                } else {
+                    item.created.as_str()
+                };
+                let modified = if item.modified.is_empty() {
+                    created
+                } else {
+                    item.modified.as_str()
+                };
+                let date_line = if created.is_empty() {
+                    t("Saved crosshair").to_owned()
+                } else {
+                    tf("Created {} · Modified {}", &[&created, &modified])
+                };
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(if item.created.is_empty() {
-                            t("Saved crosshair").to_owned()
-                        } else {
-                            tf("Created {}", &[&item.created])
-                        })
-                        .small()
-                        .color(pal().muted),
+                        egui::RichText::new(date_line)
+                            .small()
+                            .color(pal().muted),
                     )
                     .wrap(),
                 );
@@ -8290,7 +8412,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_payload_roundtrip_keeps_only_crosshair() {
+    fn copy_payload_roundtrip_keeps_name_and_dates() {
         let mut original = Crosshair::default();
         original.brightness = 170.0;
         original.opacity = 200;
@@ -8306,17 +8428,54 @@ mod tests {
             cross.round_caps = true;
         }
 
-        let text = encode_crosshair_payload(&original).expect("serialization");
+        let text = encode_crosshair_payload("Neon Cross", "01.12.2026", "28.12.2026", &original)
+            .expect("serialization");
         let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
         assert_eq!(value["format"], "crosshair-overlay");
         assert_eq!(value["version"], 1);
-        // Clipboard contains only crosshair parameters: no links, dates, or names.
-        assert!(value.get("name").is_none());
-        assert!(value.get("created").is_none());
+        assert_eq!(value["name"], "Neon Cross");
+        assert_eq!(value["created"], "01.12.2026");
+        assert_eq!(value["modified"], "28.12.2026");
         assert!(!text.contains("http"));
 
-        let (_, parsed) = parse_import_text(&text).expect("parse");
+        let (meta, parsed) = parse_import_text(&text).expect("parse");
+        assert_eq!(meta.name, "Neon Cross");
+        assert_eq!(meta.created, "01.12.2026");
+        assert_eq!(meta.modified, "28.12.2026");
         assert_eq!(parsed, original.sanitized());
+    }
+
+    #[test]
+    fn import_metadata_restores_dates_and_falls_back_when_missing() {
+        let today = super::today_label();
+        let raw = serde_json::to_string(&Crosshair::default()).expect("JSON");
+        let (meta, _) = parse_import_text(&raw).expect("bare Crosshair is readable");
+        assert_eq!(meta.name, t("Imported crosshair"));
+        assert_eq!(meta.created, today);
+        assert_eq!(meta.modified, today);
+
+        // Only the creation date is present: the modification date mirrors it.
+        let only_created = serde_json::json!({
+            "name": "Old name",
+            "created": "05.12.2026",
+            "crosshair": Crosshair::default().sanitized(),
+        })
+        .to_string();
+        let (meta, _) = parse_import_text(&only_created).expect("wrapper with created");
+        assert_eq!(meta.name, "Old name");
+        assert_eq!(meta.created, "05.12.2026");
+        assert_eq!(meta.modified, "05.12.2026");
+
+        // Only the modification date is present: the creation date mirrors it.
+        let only_modified = serde_json::json!({
+            "name": "New name",
+            "modified": "28.12.2026",
+            "crosshair": Crosshair::default().sanitized(),
+        })
+        .to_string();
+        let (meta, _) = parse_import_text(&only_modified).expect("wrapper with modified");
+        assert_eq!(meta.created, "28.12.2026");
+        assert_eq!(meta.modified, "28.12.2026");
     }
 
     #[test]
@@ -8326,12 +8485,18 @@ mod tests {
         assert_eq!(parsed, Crosshair::default().sanitized());
 
         let link = format!("https://example.com/?d={SAMPLE_CODE}");
-        let (name, legacy) = parse_import_text(&link).expect("old link is readable");
-        assert_eq!(name, "Custom Crosshair");
+        let (meta, legacy) = parse_import_text(&link).expect("old link is readable");
+        assert_eq!(meta.name, "Custom Crosshair");
+        assert_eq!(meta.created, "11.12.2026");
+        assert_eq!(meta.modified, "11.12.2026");
         let cross = legacy.cross.expect(t("cross"));
         assert!((cross.gap - 6.0).abs() < f32::EPSILON);
         assert!((cross.len_top - 42.0).abs() < f32::EPSILON);
-        let _ = crosshair_from_value(serde_json::from_str(SAMPLE_JSON).expect("value"));
+        let (meta, _) = crosshair_from_value(serde_json::from_str(SAMPLE_JSON).expect("value"))
+            .expect("old flat preset");
+        assert_eq!(meta.name, "Custom Crosshair");
+        assert_eq!(meta.created, "11.12.2026");
+        assert_eq!(meta.modified, "11.12.2026");
 
         assert!(parse_import_text("just text").is_err());
         assert!(parse_import_text("").is_err());
@@ -8342,6 +8507,7 @@ mod tests {
         let preset = |name: &str| SavedCrosshair {
             name: name.to_owned(),
             created: String::new(),
+            modified: String::new(),
             crosshair: Crosshair::default(),
         };
         let existing = vec![preset("Imported crosshair"), preset("Imported crosshair (2)")];
@@ -8359,7 +8525,21 @@ mod tests {
 
     #[test]
     fn library_json_roundtrip_keeps_full_presets() {
-        let library = LibraryState::seeded();
+        let mut library = LibraryState::seeded();
+        library.add(SavedCrosshair {
+            name: "Neon Cross".to_owned(),
+            created: "24.12.2026".to_owned(),
+            modified: "28.12.2026".to_owned(),
+            crosshair: Crosshair::default().sanitized(),
+        });
+        let mut second = Crosshair::default();
+        second.brightness = 150.0;
+        library.add(SavedCrosshair {
+            name: "Second".to_owned(),
+            created: "01.12.2026".to_owned(),
+            modified: "02.12.2026".to_owned(),
+            crosshair: second.sanitized(),
+        });
         let json = library.to_json().expect("library serialization");
         let restored = LibraryState::from_json(&json).expect("library parse");
 
@@ -8374,8 +8554,32 @@ mod tests {
         {
             assert_eq!(loaded.name, original.name);
             assert_eq!(loaded.created, original.created);
+            assert_eq!(loaded.modified, original.modified);
             assert_eq!(loaded.crosshair, original.crosshair);
         }
+    }
+
+    #[test]
+    fn library_json_keeps_and_migrates_modified_date() {
+        let preset = SavedCrosshair {
+            name: "Old".to_owned(),
+            created: "05.12.2026".to_owned(),
+            modified: "28.12.2026".to_owned(),
+            crosshair: Crosshair::default().sanitized(),
+        };
+        let value = preset.to_json_value();
+        assert_eq!(value["created"], "05.12.2026");
+        assert_eq!(value["modified"], "28.12.2026");
+        let restored = SavedCrosshair::from_json_value(value.clone()).expect("new format");
+        assert_eq!(restored.modified, "28.12.2026");
+
+        // A preset saved before the modification date existed gets its
+        // creation date as the modification date.
+        let mut without = value;
+        without.as_object_mut().expect("object").remove("modified");
+        let migrated = SavedCrosshair::from_json_value(without).expect("migrated preset");
+        assert_eq!(migrated.created, "05.12.2026");
+        assert_eq!(migrated.modified, "05.12.2026");
     }
 
     #[test]
@@ -8387,6 +8591,8 @@ mod tests {
         let library = LibraryState::from_json(old).expect("old format is readable");
         assert_eq!(library.saved_crosshairs.len(), 2);
         assert_eq!(library.saved_crosshairs[0].name, "Neon Fang");
+        assert_eq!(library.saved_crosshairs[0].created, "05.12.2026");
+        assert_eq!(library.saved_crosshairs[0].modified, "05.12.2026");
         let cross = library.saved_crosshairs[0]
             .crosshair
             .cross

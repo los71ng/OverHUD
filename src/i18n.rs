@@ -139,6 +139,9 @@ pub fn ru(en: &str) -> &str {
         "Export «{}»" => "Экспорт «{}»",
         "crosshair parameters copied to clipboard as JSON"
             => "параметры прицела скопированы в буфер обмена (JSON)",
+        "crosshair parameters, name and dates copied to clipboard as JSON"
+            => "параметры прицела, название и даты скопированы в буфер обмена (JSON)",
+        "Created {} · Modified {}" => "Создан {} · Изменён {}",
         "No parameters yet — open Designer and save a crosshair."
             => "Пока нет параметров — откройте редактор и сохраните прицел.",
 
@@ -353,6 +356,8 @@ pub fn ru(en: &str) -> &str {
         "Crosshair parameters copied" => "Параметры прицела скопированы",
         "only the crosshair settings are in the clipboard — paste them into Import"
             => "в буфере только настройки прицела — их можно вставить в Import",
+        "crosshair settings, name and dates are in the clipboard — paste them into Import"
+            => "в буфере настройки прицела, его название и даты — их можно вставить в Import",
         "Could not copy: {}" => "Не удалось скопировать: {}",
         "Could not save the library: {}" => "Не удалось сохранить библиотеку: {}",
         "changes saved to the preset" => "изменения сохранены в пресет",
